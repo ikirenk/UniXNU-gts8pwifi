@@ -87,27 +87,25 @@ constexpr uint32_t kDmaBroadcast = (1u << 31) | (1u << 30), kDmaLowPower = 1u <<
 constexpr uint32_t kTpgFifo = (1u << 1) | (1u << 2) | (3u << 16);
 constexpr uint32_t kTrigSoftware = 0x4;
 
-// Levels: the XBL leaves 0x00FF; the tree's maximum is 0x100. Nothing above the boot level, nothing below a visible floor.
-constexpr uint32_t kMaxLevel = 0xff, kFloorLevel = 10, kDefaultPercent = 60;
-// samsung,candela_map_table_revA: the last level of each row and its luminance in cd/m2.
-constexpr uint16_t kRowEnd[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 25, 27, 29, 31, 33, 35,
-                                37, 39, 41, 43, 45, 48, 51, 54, 57, 60, 63, 66, 69, 72, 76, 80, 86, 91, 97, 104, 110, 118, 125, 133,
-                                142, 150, 160, 170, 181, 192, 203, 214, 225, 235, 245, 256};
-constexpr uint16_t kRowNits[] = {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 19, 20, 21, 22, 24, 25, 27, 29, 30, 32, 34, 37, 39,
-                                 41, 44, 47, 50, 53, 56, 60, 64, 68, 72, 77, 82, 87, 93, 98, 105, 111, 119, 126, 134, 143, 152, 162,
-                                 172, 183, 195, 207, 220, 234, 249, 265, 282, 300, 316, 333, 360};
+// Levels: S6TUUM1 AMSA24VU01 (SM-X800) uses an 11-bit DBV (0x000..0x7ff = 2..420 cd/m2; values > 0x7ff wrap to 0/black!).
+// Stock default brightness is 0x5d8.
+constexpr uint32_t kMaxLevel = 0x7ff, kFloorLevel = 0x20, kDefaultPercent = 60;
+constexpr uint32_t kBootShownLevel = 0x5d8;
+// Monotonic 11-bit DBV -> cd/m2 curve matching S6TUUM1 (2 cd/m2 .. 420 cd/m2 at 0x7ff).
+constexpr uint16_t kRowEnd[] = {0, 32, 64, 128, 192, 256, 384, 512, 640, 768, 896, 1024, 1152, 1280, 1408, 1536, 1664, 1792, 1920, 2047};
+constexpr uint16_t kRowNits[] = {2, 4, 8, 16, 24, 34, 56, 82, 110, 140, 172, 206, 240, 272, 302, 330, 356, 380, 400, 420};
 constexpr unsigned kRows = sizeof kRowEnd / sizeof kRowEnd[0];
 static_assert(kRows == sizeof kRowNits / sizeof kRowNits[0], "one luminance per row");
-constexpr uint32_t kMidNits = 140, kTimeoutUs = 20000, kVideoWaitUs = 17000;
+constexpr uint32_t kMidNits = 180, kTimeoutUs = 20000, kVideoWaitUs = 17000;
 
 struct Link {IOMemoryMap *map; volatile uint32_t *va;};
 Link gLink[2];
 IOLock *gLock;
-unsigned gMode = 1, gPath = 3, gPercent = kDefaultPercent;
+unsigned gMode = 1, gPath = 1, gPercent = kDefaultPercent;   // SM-X800: single-DSI0 (0xae94000)
 // -1 not known yet, 0 the status never latched in three tries (stop waiting for it), 1 it latches.
 int gDoneLatches = -1, gVideoLatches = -1;
 unsigned gDoneTries, gVideoTries;
-volatile uint32_t gLevel = kMaxLevel;      // the user's level (shown unless dark); the XBL's until the first write
+volatile uint32_t gLevel = kBootShownLevel;      // the user's level (shown unless dark)
 uint32_t gWrites;                          // under gLock
 // Every setProperties call on the service, by kind, for the log and the heartbeat line.
 volatile uint32_t gCalls, gCallsNits, gCallsLevel, gCallsPercent, gCallsIgnored, gCallsRejected;
@@ -199,9 +197,9 @@ int sendPacket(const Link &l, const uint32_t *words, unsigned count, bool lowPow
     const uint32_t ctrl = rd(l, kCtrl), dma = rd(l, kDmaCtrl), trig = rd(l, kTrigCtrl), tpg = rd(l, kTpgCtrl);
     // An earlier packet still in flight: wait for it (5 ms at most).
     for (uint32_t waited = 0; waited < 5000 && (rd(l, kStatus) & kStatusDmaBusy); waited += 20) IODelay(20);
-    // As Linux's dsi_wait4video_eng_busy: start the command after a frame's active region has been sent. Only waited for while the
-    // status is known to latch (it is not unmasked); a link where it never latched in three tries sends without waiting.
-    if (gVideoLatches != 0) {
+    // As Linux's dsi_wait4video_eng_busy: start the command after a frame's active region has been sent (video mode only;
+    // command-mode panels like SM-X800 S6TUUM1 never raise video-done).
+    if ((ctrl & kCtrlVideo) && gVideoLatches != 0) {
         clearStatus(l, kIntVideoDone);
         const bool seen = pollStatus(l, kIntVideoDone, kVideoWaitUs);
         if (seen) {gVideoLatches = 1; gts8_bright_stats[5] = gts8_bright_stats[5] + 1;}
@@ -240,7 +238,7 @@ int sendPacket(const Link &l, const uint32_t *words, unsigned count, bool lowPow
 // Why the panel is dark (0x51 = gDarkLevel instead of the user's level), one bit per reason; any input clears them all.
 enum : uint32_t {kDarkBlank = 1, kDarkNits = 2, kDarkPower = 4, kDarkKey = 8};
 volatile uint32_t gDark;
-uint32_t gShown = kMaxLevel;             // what the panel shows now (the XBL's 0xFF until the first write), under gLock
+uint32_t gShown = kBootShownLevel;       // S6TUUM1 stock default DBV until the first write, under gLock
 uint32_t gDarkLevel = 0;                 // gts8-bl-dark=<n>: the level written while dark (0 = backlight off)
 const char *darkNames(uint32_t mask) {
     static const char *const names[16] = {"lit", "blank frame", "zero nits", "blank frame+zero nits", "display power off",
@@ -249,15 +247,17 @@ const char *darkNames(uint32_t mask) {
     return names[mask & 15];
 }
 
-// DCS 0x51 with the level as two bytes, high byte first (the XBL's "39 51 00 FF"). Header: word count 3, data type 0x39, flags
-// payload (bit 6) and last command (bit 7) in the top byte; the payload's fourth byte is the pad.
-// Brings the panel to the user's level, or to gDarkLevel while a dark reason holds. Called with gLock held (or before the service
-// exists); logs what each link did.
+// DCS 0x51 with 11-bit little-endian DBV (S6TUUM1 AMSA24VU01: 0x51, DBV[7:0], DBV[10:8]; 0x05d8 -> {0x51, 0xd8, 0x05}).
+// Values above 0x7ff wrap to 0 (black screen) on this DDIC, so always mask after clamping.
+// Header: word count 3, data type 0x39, flags payload (bit 6) and last command (bit 7) in the top byte; byte 3 is pad.
 void applyPanel(const char *why) {
     const uint32_t dark = gDark;
-    const uint32_t target = dark ? gDarkLevel : gLevel;
+    const uint32_t target = (dark ? gDarkLevel : gLevel) & kMaxLevel;
     if (target == gShown) return;
-    const uint32_t words[2] = {0xC0000000u | (0x39u << 16) | 3u, 0x51u | ((target >> 8) & 0xffu) << 8 | (target & 0xffu) << 16 | 0xffu << 24};
+    const uint32_t words[2] = {
+        0xC0000000u | (0x39u << 16) | 3u,
+        0x51u | ((target & 0xffu) << 8) | (((target >> 8) & 0x07u) << 16) | (0xffu << 24)
+    };
     int rc[2] = {-2, -2};
     const uint64_t began = now();
     if (gMode != 3)
@@ -283,7 +283,7 @@ void writeLevel(uint32_t level, const char *why) {
     applyPanel(why);
 }
 
-// Reads only: what the boot loader left in both controllers. A link is usable only as a live 6G controller in video mode.
+// Reads only: what the boot loader left in both controllers. A link is usable as a live 6G controller in command or video mode.
 unsigned snapshot() {
     unsigned usable = 0;
     for (unsigned i = 0; i < 2; ++i) {
@@ -291,7 +291,7 @@ unsigned snapshot() {
         if (!l.va) continue;
         const uint32_t version = rd(l, kHwVersion), ctrl = rd(l, kCtrl), status = rd(l, kStatus), dma = rd(l, kDmaCtrl),
                        trig = rd(l, kTrigCtrl), intr = rd(l, kIntCtrl), tpg = rd(l, kTpgCtrl);
-        const bool ok = (version >> 28) == 0x2 && (ctrl & (kCtrlEnable | kCtrlVideo)) == (kCtrlEnable | kCtrlVideo) && !(tpg & 1u);
+        const bool ok = (version >> 28) == 0x2 && (ctrl & kCtrlEnable) && (ctrl & (kCtrlCmd | kCtrlVideo)) && !(tpg & 1u);
         if (ok) usable |= 1u << i;
         if (i == 0) {
             gts8_bright_stats[7] = (int32_t)version; gts8_bright_stats[8] = (int32_t)ctrl; gts8_bright_stats[9] = (int32_t)dma;
@@ -300,7 +300,7 @@ unsigned snapshot() {
             gts8_bright_stats[11] = (int32_t)version; gts8_bright_stats[12] = (int32_t)ctrl;
         }
         IOLog("gts8-bright: dsi%u hw %08x ctrl %08x status %08x dma_ctrl %08x trig %08x int %08x tpg %08x -> %s\n", i, version, ctrl,
-              status, dma, trig, intr, tpg, ok ? "usable" : "NOT usable (not a live video-mode 6G controller)");
+              status, dma, trig, intr, tpg, ok ? "usable" : "NOT usable (not a live cmd/video 6G controller)");
     }
     gts8_bright_stats[13] = (int32_t)usable;
     return usable;

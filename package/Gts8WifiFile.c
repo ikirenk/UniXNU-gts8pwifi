@@ -24,7 +24,8 @@ struct gts8_raw_fw_entry { char name[32]; uint64_t offset, size; };
 static int gts8_wifi_raw_read(const char *name, uint8_t **data, size_t *size)
 {
     uint32_t lun = 0; uint64_t first = 0, blocks = 0;
-    if (!native_ufs_part_find || !native_ufs_part_read || !native_ufs_part_find("userdata", &lun, &first, &blocks) ||
+    if (!native_ufs_part_find || !native_ufs_part_read ||
+        (!native_ufs_part_find("macosroot", &lun, &first, &blocks) && !native_ufs_part_find("userdata", &lun, &first, &blocks)) ||
         blocks <= GTS8_RAW_FW_BLOCKS_FROM_END) return ENOENT;
     const uint64_t base = first + blocks - GTS8_RAW_FW_BLOCKS_FROM_END;
     uint8_t *head = IOMallocData(4096);

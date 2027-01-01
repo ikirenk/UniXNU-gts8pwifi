@@ -56,8 +56,9 @@ static bool rootEntryUsed (const uint8_t *entry)
   return used != 0;
 }
 
-// Find the partition named "userdata" in LUN 0's primary GPT (4096-byte sectors), then read the
-// manifest at its first block. Read-only. Returns false only if the GPT itself is unusable.
+// Find the macOS root partition in LUN 0's primary GPT (4096-byte sectors): prefer "macosroot"
+// (dual-boot layout leaving Android's "userdata" untouched) and fall back to "userdata".
+// Read-only. Returns false only if the GPT itself is unusable.
 static bool findRootLayout (RootLayout *layout, const char **why)
 {
   gRootDiagnostic.stage = "GPT header";
@@ -105,8 +106,10 @@ static bool findRootLayout (RootLayout *layout, const char **why)
     *why = "GPT entries CRC";
     return false;
   }
-  static const char wanted[] = "userdata";
-  bool found = false;
+  static const char wantedDual[] = "macosroot";
+  static const char wantedFallback[] = "userdata";
+  bool foundDual = false, foundFallback = false;
+  uint64_t dualFirst = 0, dualLast = 0, fbFirst = 0, fbLast = 0;
   for (uint32_t index = 0; index < count; index++) {
     const uint8_t *entry = gScratch + index * 128;
     if (!rootEntryUsed (entry)) continue;
@@ -122,25 +125,50 @@ static bool findRootLayout (RootLayout *layout, const char **why)
         return false;
       }
     }
-    bool match = true;
-    for (unsigned c = 0; c < sizeof (wanted); c++) {
-      if (entry[56 + 2 * c] != static_cast<uint8_t> (wanted[c]) || entry[57 + 2 * c] != 0) {
-        match = false;
+    bool matchDual = true, matchFallback = true;
+    for (unsigned c = 0; c < sizeof (wantedDual); c++) {
+      if (entry[56 + 2 * c] != static_cast<uint8_t> (wantedDual[c]) || entry[57 + 2 * c] != 0) {
+        matchDual = false;
         break;
       }
     }
-    if (match) {
-      if (found) {
+    for (unsigned c = 0; c < sizeof (wantedFallback); c++) {
+      if (entry[56 + 2 * c] != static_cast<uint8_t> (wantedFallback[c]) || entry[57 + 2 * c] != 0) {
+        matchFallback = false;
+        break;
+      }
+    }
+    if (matchDual) {
+      if (foundDual) {
+        *why = "duplicate macosroot partition";
+        return false;
+      }
+      dualFirst = entryFirst;
+      dualLast = entryLast;
+      foundDual = true;
+    }
+    if (matchFallback) {
+      if (foundFallback) {
         *why = "duplicate userdata partition";
         return false;
       }
-      layout->userdataFirst = le64 (entry + 32);
-      layout->userdataLast = le64 (entry + 40);
-      found = true;
+      fbFirst = entryFirst;
+      fbLast = entryLast;
+      foundFallback = true;
     }
   }
-  if (!found || layout->userdataLast < layout->userdataFirst) {
-    *why = "no userdata partition";
+  if (foundDual) {
+    layout->userdataFirst = dualFirst;
+    layout->userdataLast = dualLast;
+  } else if (foundFallback) {
+    layout->userdataFirst = fbFirst;
+    layout->userdataLast = fbLast;
+  } else {
+    *why = "no macosroot or userdata partition";
+    return false;
+  }
+  if (layout->userdataLast < layout->userdataFirst) {
+    *why = "invalid root partition bounds";
     return false;
   }
   gRootDiagnostic.first = layout->userdataFirst;

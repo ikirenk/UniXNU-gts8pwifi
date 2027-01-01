@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Samsung Galaxy Tab S8+ Wi-Fi (SM-X800, gts8pwifi), Qualcomm SM8450 (waipio/taro).
+// Splash region from SM-X800 stock DTB (sm-x800-linux device-facts/display-s6tuum1.md):
+//   0xb8000000 + 0x2b00000 (45 MiB); panel S6TUUM1 AMSA24VU01, 2800x1752 landscape
+//   Super AMOLED (single DSI 4-lane command mode, DSC 1.1, 2 slices x 1400x12).
+/dts-v1/;
+/include/ "sm8450.dtsi"
+
+/ {
+    model = "Samsung Galaxy Tab S8+";
+    compatible = "samsung,gts8pwifi", "qcom,sm8450";
+    // Stock Samsung SM-X800 ABL DTB selection IDs (from sm-x800-linux sm8450-samsung-gts8pwifi.dts).
+    qcom,msm-id = <0x1c9 0x10000>, <0x1e2 0x10000>;
+    qcom,board-id = <0x10008 0x04>;
+
+    // Nominal handoff range. DarwinBoot owns the contiguous window selected by
+    // [payload.adt] owned_memory_size from the UEFI memory map.
+    // Verify high DRAM run against the target SM-X800 unit's /proc/iomem (8 GiB vs 12 GiB).
+    memory@80000000 {
+        device_type = "memory";
+        reg = <0 0x80000000 0 0x80000000>;
+    };
+
+    reserved-memory {
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges;
+        // Stock continuous-splash framebuffer for 2800x1752 landscape AMOLED.
+        splash_region: framebuffer@b8000000 {
+            label = "cont_splash_region";
+            reg = <0 0xb8000000 0 0x2b00000>;
+            no-map;
+        };
+    };
+};
+
+// cpu0-3 Cortex-A510 (E); cpu4-6 Cortex-A710 and cpu7 Cortex-X2 (P); MPIDR Affinity1 0x000-0x700.
+// No unixnu,cluster-type: the xnu-10063 BCM2837 config has MAX_CPU_CLUSTERS 1 and no HAS_CLUSTER.

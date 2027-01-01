@@ -152,10 +152,15 @@ uint32_t i2cXfer(uint8_t addr, const uint8_t *tx, unsigned txLen, uint8_t *rx, u
   return i2cXferOn(Bus{se, dmaVirt, dmaPhys}, addr, tx, txLen, rx, rxLen, ws);
 }
 
-// Finger reports (nt36xxx event map, firmware address 0x01 with the page at the event buffer 0x2FE00): 65 bytes from
-// offset 0, ten 6-byte slots. Slot byte 0: id << 3 | status (Samsung: 0 finger, 3 glove, 5 palm); X = b1 << 4 | b3 >> 4; Y = b2 << 4 |
-// b3 & 15, in panel pixels (novatek,resolution 1600 x 2560, the display's portrait orientation).
-constexpr unsigned kSlots = 10, kPanelW = 1600, kPanelH = 2560;
+// Finger reports: Galaxy Tab S8+ (SM-X800) STMicroelectronics FTS1BA90A on QUPv3 wrapper 1 SE0 (0x00a80000, addr 0x49,
+// pins GPIO28/29 function qup8, IRQ GPIO46). Reference: sm-x800-linux fts1ba90a.c & sm8450-samsung-gts8pwifi.dts.
+// 16-byte events via opcodes 0x60 (one) / 0x61 (remaining); raw portrait coords 1752x2800 swapped + raw-X-inverted to
+// match the 2800x1752 landscape ABL/GOP framebuffer.
+constexpr uint8_t kFtsAddr = 0x49, kFtsCmdTouchFn = 0x30, kFtsCmdClearAll = 0x62, kFtsCmdReadOne = 0x60, kFtsCmdReadAll = 0x61;
+constexpr uint8_t kFtsCmdReadId = 0x22, kFtsCmdReadPanel = 0x23, kFtsCmdReadFw = 0x24;
+constexpr uint8_t kFtsId0 = 0x39, kFtsId1 = 0x36;
+constexpr unsigned kFtsEventSize = 16, kFtsFifoMax = 32;
+constexpr unsigned kSlots = 10, kPanelW = 2800, kPanelH = 1752, kRawMaxX = 1752, kRawMaxY = 2800;
 // The HID side (NativeHidInput::touchSend) takes X in 0..30480 and Y in 0..20320 (the alioth contract).
 constexpr long kHidW = 30480, kHidH = 20320;
 void publish(unsigned count, const int *ids, const int *xs, const int *ys) {
@@ -170,15 +175,11 @@ void publish(unsigned count, const int *ids, const int *xs, const int *ys) {
   if (gSink) gSink(gSinkContext);
 }
 
-// Polled: the interrupt (GPIO46, falling edge) is not routed yet. About 120 reads a second while a finger is down,
-// 30 while the panel is idle.
+// Polled: the interrupt (GPIO46) is not routed yet.
 unsigned gDiag;
-// gts8-rotate (the display's fixed rotation, NativeLegacyDisplay.cpp): the contacts are given in the turned display's frame. 1: frame
-// x = panel y, frame y = 1599 - panel x (2560 x 1600); 3: frame x = 2559 - panel y, frame y = panel x; 0: the panel's own portrait frame.
+// gts8-rotate: 0 (default on SM-X800) uses the native 2800x1752 landscape scanout; 2 flips 180 degrees.
 unsigned gRotate;
-// Under heavy load the QUPv3 serial engine can wedge and stop answering the panel; the thread keeps polling but every read fails, and
-// it never recovered without a reboot. Re-run geni_se_init (the serial-engine half of touchProbeStart) to un-wedge it. Register writes
-// only, on the touch thread itself, so no locking and no scheduler changes (a thread-priority attempt panicked earlier).
+// Under heavy load the QUPv3 serial engine can wedge and stop answering the panel; re-run geni_se_init to recover.
 void seGeniInitOn(vm_offset_t se) {
   wr(se, 0xe18 /* SE_GSI_EVENT_EN */, 0);
   wr(se, M_IRQ_CLEAR, 0xffffffff); wr(se, S_IRQ_CLEAR, 0xffffffff);
@@ -195,39 +196,75 @@ void seGeniInitOn(vm_offset_t se) {
   wr(se, CLK_SEL, 0); wr(se, M_CLK_CFG, (2u << 4) | 1); wr(se, SCL_CNT, (5u << 20) | (11u << 10) | 22u);
 }
 void seGeniReinit() { seGeniInitOn(se); }
+
+static bool ftsApplyEvent(const uint8_t *ev, bool active[kSlots], int slotX[kSlots], int slotY[kSlots]) {
+  const unsigned eid = ev[0] & 0x3u;
+  if (eid == 0) {
+    const unsigned tid = (ev[0] >> 2) & 0xfu;
+    const unsigned action = ev[0] >> 6;
+    const unsigned ttype = ((ev[6] >> 6) << 2) | (ev[7] >> 6);
+    if (tid >= kSlots) return false;
+    // Accept normal (0), glove (3), palm (5), wet (6); ignore hover/proximity/stylus.
+    if (ttype != 0 && ttype != 3 && ttype != 5 && ttype != 6) return false;
+    if (action == 1 || action == 2) {
+      unsigned rawX = (unsigned(ev[1]) << 4) | (ev[3] >> 4);
+      unsigned rawY = (unsigned(ev[2]) << 4) | (ev[3] & 0xfu);
+      if (rawX >= kRawMaxX) rawX = kRawMaxX - 1;
+      if (rawY >= kRawMaxY) rawY = kRawMaxY - 1;
+      // Measured SM-X800 landscape transform: swap X/Y and invert raw X.
+      long fx = long(rawY);
+      long fy = long(kRawMaxX - 1) - long(rawX);
+      if (gRotate == 2) {
+        fx = long(kPanelW - 1) - fx;
+        fy = long(kPanelH - 1) - fy;
+      }
+      active[tid] = true;
+      slotX[tid] = int(fx * kHidW / (kPanelW - 1));
+      slotY[tid] = int(fy * kHidH / (kPanelH - 1));
+      return true;
+    } else if (action == 3) {
+      active[tid] = false;
+      return true;
+    }
+  } else if (eid == 1) {
+    const unsigned stype = (ev[0] >> 2) & 0xfu;
+    if (stype == 1 && ev[1] == 0x01) {   // queue full: release all contacts
+      for (unsigned i = 0; i < kSlots; ++i) active[i] = false;
+      return true;
+    }
+  }
+  return false;
+}
+
 void touchThread(void *, wait_result_t) {
-  thread_set_thread_name(current_thread(), "gts8-touch");
-  static const uint8_t reg0[1] = {0x00};
-  uint8_t ev[66];
+  thread_set_thread_name(current_thread(), "gts8p-touch");
+  static const uint8_t cmdOne[1] = {kFtsCmdReadOne};
+  static const uint8_t cmdAll[1] = {kFtsCmdReadAll};
+  uint8_t ev[kFtsFifoMax * kFtsEventSize] = {};
+  bool active[kSlots] = {};
+  int slotX[kSlots] = {}, slotY[kSlots] = {};
   unsigned lastCount = 0, errors = 0, okReads = 0, fingerFrames = 0, changed = 0, consecFail = 0, recoveries = 0;
-  uint8_t prev[12] = {}, seen0[8] = {}, seen6[4] = {};
-  unsigned nSeen0 = 0, nSeen6 = 0, minX = 0xffff, maxX = 0, minY = 0xffff, maxY = 0;
+  uint8_t seen0[8] = {};
+  unsigned nSeen0 = 0;
   uint64_t start = mach_absolute_time(), limit;
   nanoseconds_to_absolutetime(150ull * 1000000000ull, &limit);
   for (;;) {
     if (gDiag == 2 && mach_absolute_time() - start > limit) {
-      panic("gts8 touch run: ok %u err %u changed %u fingers %u sink %d hid %u last %08x | HID stage %u split %u obs2 %u/%x obs3 %u/%x obs4 %u/%x obs6 %u/%x edge %u %u %u %u multi %u %u %u | b0 %02x %02x %02x %02x %02x %02x %02x %02x (%u) | "
-            "b6 %02x %02x %02x %02x (%u) | x %u-%u y %u-%u | now %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x "
-            "%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
+      panic("gts8p fts touch run: ok %u err %u changed %u fingers %u sink %d hid %u last %08x | b0 %02x %02x %02x %02x %02x %02x %02x %02x (%u) | "
+            "ev0 %02x %02x %02x %02x %02x %02x %02x %02x",
             okReads, errors, changed, fingerFrames, gSink != nullptr, native_touch_hid_reports, native_touch_data2,
-            native_hid_stage, native_hid_touch_status, gts8_hid_obs_count[2], gts8_hid_obs_last[2], gts8_hid_obs_count[3], gts8_hid_obs_last[3],
-            gts8_hid_obs_count[4], gts8_hid_obs_last[4], gts8_hid_obs_count[6], gts8_hid_obs_last[6],
-            native_touch_edge_stats[0], native_touch_edge_stats[1], native_touch_edge_stats[2], native_touch_edge_stats[3],
-            native_touch_hid_multi[0], native_touch_hid_multi[1], native_touch_hid_multi[2], seen0[0], seen0[1], seen0[2], seen0[3], seen0[4], seen0[5], seen0[6], seen0[7], nSeen0,
-            seen6[0], seen6[1], seen6[2], seen6[3], nSeen6, minX, maxX, minY, maxY,
-            ev[0], ev[1], ev[2], ev[3], ev[4], ev[5], ev[6], ev[7], ev[8], ev[9], ev[10], ev[11], ev[12], ev[13], ev[14], ev[15],
-            ev[16], ev[17], ev[18], ev[19], ev[20], ev[21], ev[22], ev[23], ev[24], ev[25], ev[26], ev[27], ev[28], ev[29], ev[30],
-            ev[31], ev[32], ev[33], ev[34], ev[35]);
+            seen0[0], seen0[1], seen0[2], seen0[3], seen0[4], seen0[5], seen0[6], seen0[7], nSeen0,
+            ev[0], ev[1], ev[2], ev[3], ev[4], ev[5], ev[6], ev[7]);
     }
     uint32_t ws = 0;
-    uint32_t rs = i2cXfer(0x01, reg0, 1, ev, 65, &ws);
+    uint32_t rs = i2cXfer(kFtsAddr, cmdOne, 1, ev, kFtsEventSize, &ws);
     if (!(rs & 1u) || (rs & 0x00fffffe & ~0x80u)) {
       native_touch_fail_step = 20; native_touch_stage_value = rs; native_touch_data0 = ws;
-      if (++errors > 50) { IOSleep(100); }
-      if (++consecFail >= 8) {   // ~1.6 s of unbroken failures: the engine is wedged, re-init it instead of waiting for a reboot
+      if (++errors > 50) IOSleep(100);
+      if (++consecFail >= 8) {
         seGeniReinit();
         ++recoveries;
-        printf("gts8-touch: panel unresponsive (%u reads in a row), re-initialized the I2C engine (recovery %u)\n", consecFail, recoveries);
+        printf("gts8p-touch: FTS1BA90A unresponsive (%u reads in a row), re-initialized I2C engine (recovery %u)\n", consecFail, recoveries);
         consecFail = 0;
       }
       IOSleep(8);
@@ -236,37 +273,41 @@ void touchThread(void *, wait_result_t) {
     consecFail = 0;
     native_touch_ready = native_touch_ready + 1;
     okReads++;
-    bool diff = false;
-    for (unsigned i = 0; i < 12; ++i) { if (prev[i] != ev[i]) diff = true; prev[i] = ev[i]; }
-    if (diff) ++changed;
+
+    // Record first event byte for diagnostics.
     {
       bool f = false; for (unsigned i = 0; i < nSeen0; ++i) f |= seen0[i] == ev[0];
       if (!f && nSeen0 < 8) seen0[nSeen0++] = ev[0];
-      f = false; for (unsigned i = 0; i < nSeen6; ++i) f |= seen6[i] == ev[6];
-      if (!f && nSeen6 < 4) seen6[nSeen6++] = ev[6];
-      unsigned x = (unsigned(ev[1]) << 4) | (ev[3] >> 4), y = (unsigned(ev[2]) << 4) | (ev[3] & 15);
-      if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y;
     }
+
+    int left = ev[7] & 0x3fu;
+    if (left >= int(kFtsFifoMax)) left = int(kFtsFifoMax) - 1;
+    if (left > 0) {
+      uint32_t ws2 = 0;
+      uint32_t rs2 = i2cXfer(kFtsAddr, cmdAll, 1, ev + kFtsEventSize, unsigned(left) * kFtsEventSize, &ws2);
+      if (!(rs2 & 1u) || (rs2 & 0x00fffffe & ~0x80u)) left = 0;
+    }
+
+    bool dirty = false;
+    for (int i = 0; i <= left; ++i) {
+      if (ftsApplyEvent(ev + i * int(kFtsEventSize), active, slotX, slotY)) dirty = true;
+    }
+    if (dirty) ++changed;
+
     int ids[kSlots], xs[kSlots], ys[kSlots];
     unsigned count = 0;
     for (unsigned i = 0; i < kSlots; ++i) {
-      const uint8_t *e = ev + 6 * i;
-      unsigned status = e[0] & 7, id = e[0] >> 3;
-      // Samsung firmware (nt36523_tablet_i2c/nt36xxx.c): 0 finger, 3 glove, 5 palm are contacts; id 0 or > 10 is empty.
-      if ((status != 0 && status != 3 && status != 5) || id < 1 || id > kSlots) continue;
-      unsigned x = (unsigned(e[1]) << 4) | (e[3] >> 4), y = (unsigned(e[2]) << 4) | (e[3] & 15);
-      if (x >= kPanelW || y >= kPanelH) continue;
-      long fx = x, fy = y, fw = kPanelW, fh = kPanelH;
-      if (gRotate == 1) { fx = y; fy = long(kPanelW) - 1 - x; fw = kPanelH; fh = kPanelW; }
-      else if (gRotate == 3) { fx = long(kPanelH) - 1 - y; fy = x; fw = kPanelH; fh = kPanelW; }
-      ids[count] = int(id); xs[count] = int(fx * kHidW / fw); ys[count] = int(fy * kHidH / fh);
+      if (!active[i]) continue;
+      ids[count] = int(i) + 1;
+      xs[count] = slotX[i];
+      ys[count] = slotY[i];
       ++count;
     }
-    if (count || lastCount) publish(count, ids, xs, ys);
+    if (dirty || count || lastCount) publish(count, ids, xs, ys);
     if (count) ++fingerFrames;
     if (count) { native_touch_data1 = ev[0]; native_touch_data2 = (unsigned(xs[0]) << 16) | unsigned(ys[0]); }
     lastCount = count;
-    IOSleep(count ? 8 : 33);
+    IOSleep(count ? 8 : 16);
   }
 }
 
@@ -1307,7 +1348,7 @@ bool touchProbeStart(void) {
   gDiag = diag;
   gRotate = 0;
   PE_parse_boot_argn("gts8-rotate", &gRotate, sizeof(gRotate));
-  if (gRotate != 1 && gRotate != 3) gRotate = 0;
+  if (gRotate != 2) gRotate = 0;
   uint32_t spmiVer = 0, spmiApid = 0xffff, spmiOld = 0xff;
 #if !(defined(GTS8_TOUCH_MACOS) && GTS8_TOUCH_MACOS)
   {
@@ -1430,26 +1471,42 @@ bool touchProbeStart(void) {
         wr(se, DMA_MODE, 1);
         // 400 kHz from 19.2 MHz (i2c-qcom-geni table: div 2, t_high 5, t_low 11, t_cycle 22).
         wr(se, CLK_SEL, 0); wr(se, M_CLK_CFG, (2u << 4) | 1); wr(se, SCL_CNT, (5u << 20) | (11u << 10) | 22u);
-        // NT36523 (nt36xxx): point the firmware address 0x01 at the event buffer page (0x2FE00), then read the reset
-        // state at 0x60 (0xA0-0xA3 once the firmware runs). Address 0x62 is the hardware/boot address.
+        // STMicroelectronics FTS1BA90A (SM-X800, addr 0x49): read device ID (0x22 -> id[2]=0x39, id[3]=0x36),
+        // firmware version (0x24), and panel geometry (0x23). Only resident firmware is used.
         dmaMode = rd(se, DMA_MODE); gsiEv = rd(se, 0xe18); genCfg = rd(se, DMA_GENERAL_CFG);
-        static const uint8_t page[3] = {0xff, 0x02, 0xfe};
-        static const uint8_t r60[1] = {0x60}, r00[1] = {0x00};
+        static const uint8_t cmdId[1] = {kFtsCmdReadId};
+        static const uint8_t cmdFw[1] = {kFtsCmdReadFw};
+        static const uint8_t cmdPanel[1] = {kFtsCmdReadPanel};
+        uint8_t fwVer[9] = {}, panelInfo[11] = {};
         uint32_t ps = 0;
-        i2cXfer(0x01, page, 3, nullptr, 0, &ps);
-        pageStatus = ps;
+        rs = i2cXfer(kFtsAddr, cmdId, 1, r1, 5, &ws);
+        if ((rs & 1u) && r1[2] == kFtsId0 && r1[3] == kFtsId1) {
+          i2cXfer(kFtsAddr, cmdFw, 1, fwVer, 9, &ps);
+          i2cXfer(kFtsAddr, cmdPanel, 1, panelInfo, 11, &ws2);
+          static const uint8_t touchFn[3] = {kFtsCmdTouchFn, 0x61, 0x00};
+          static const uint8_t clearAll[1] = {kFtsCmdClearAll};
+          static const uint8_t scanOn[3] = {0xA0, 0x00, 0x01};
+          i2cXfer(kFtsAddr, touchFn, 3, nullptr, 0, &ps);
+          IOSleep(10);
+          i2cXfer(kFtsAddr, clearAll, 1, nullptr, 0, &ps);
+          IOSleep(10);
+          i2cXfer(kFtsAddr, scanOn, 3, nullptr, 0, &ps);
+          pageStatus = ps;
+          if (diag == 1) {
+            r2[0] = fwVer[0]; r2[1] = fwVer[1]; r2[2] = panelInfo[0]; r2[3] = panelInfo[1];
+            r2[4] = panelInfo[2]; r2[5] = panelInfo[3];
+          }
+        }
         txIn = rd(se, 0xc54 /* SE_DMA_TX_LEN_IN */) | (rd(se, DMA_TX_PTR_L) == uint32_t(dmaPhys) ? 0x80000000u : 0);
-        rs = i2cXfer(0x01, r60, 1, r1, 6, &ws);
-        if (diag == 1) rs2 = i2cXfer(0x62, r00, 1, r2, 6, &ws2);
       }
     }
   }
   if (diag == 1) {
-    panic("gts8 touch diag: spmi %08x apid %x old %x | GCC s0 %08x m %08x s %08x vote %08x -> s0 %08x m %08x s %08x rcg %08x/%08x core %08x %08x -> %08x %08x | "
+    panic("gts8p fts touch diag: spmi %08x apid %x old %x | GCC s0 %08x m %08x s %08x vote %08x -> s0 %08x m %08x s %08x rcg %08x/%08x core %08x %08x -> %08x %08x | "
           "TLMM 28 %08x 29 %08x -> %08x %08x 46 %08x in46 %08x | SE fw %08x ifd %x st %08x hw %08x mclk %08x csel %x scl %08x | "
-          "smmu %05x %s dma %x gsi %x cfg %x pa %llx | page %08x txin %08x | rd@01 w %08x r %08x %02x %02x %02x %02x %02x %02x | rd@62 w %08x r %08x %02x %02x %02x %02x %02x %02x",
+          "smmu %05x %s dma %x gsi %x cfg %x pa %llx | cfg %08x txin %08x | id@49 w %08x r %08x %02x %02x %02x %02x %02x | fw/pnl %02x %02x %02x %02x %02x %02x",
           spmiVer, spmiApid, spmiOld, cb0, cbm, cbs, vote0, cb0b, cbmb, cbsb, rcg, rcgCfg, c2, c1, c2b, c1b, p28, p29, p28b, p29b, p46, in46, fw, ifd, st, hw, mclk, csel, scl,
-          smmuState, smmuErr ? smmuErr : "ok", dmaMode, gsiEv, genCfg, (unsigned long long)dmaPhys, pageStatus, txIn, ws, rs, r1[0], r1[1], r1[2], r1[3], r1[4], r1[5], ws2, rs2, r2[0], r2[1], r2[2], r2[3], r2[4], r2[5]);
+          smmuState, smmuErr ? smmuErr : "ok", dmaMode, gsiEv, genCfg, (unsigned long long)dmaPhys, pageStatus, txIn, ws, rs, r1[0], r1[1], r1[2], r1[3], r1[4], r2[0], r2[1], r2[2], r2[3], r2[4], r2[5]);
   }
   {
     // Camera stage 1 (camProbe above): here, before the touch thread starts and before gts8_input_done, so its SMMU stream setup
@@ -1458,7 +1515,7 @@ bool touchProbeStart(void) {
     if (PE_parse_boot_argn("gts8-cam", &cam, sizeof(cam)) && cam >= 1 && cam <= 4) camProbe();
     if (cam == 5) gts8CameraPublish();
   }
-  if (!smmuErr && dmaVirt && (rs & 1u) && r1[0] >= 0xa0 && r1[0] <= 0xa3) {
+  if (!smmuErr && dmaVirt && (rs & 1u) && r1[2] == kFtsId0 && r1[3] == kFtsId1) {
     thread_t th;
     if (kernel_thread_start(touchThread, nullptr, &th) == KERN_SUCCESS) {
       thread_deallocate(th);

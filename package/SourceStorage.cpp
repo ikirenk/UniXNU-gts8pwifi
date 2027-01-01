@@ -163,7 +163,8 @@ void ufsBench(void)
   __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(benchFreq));
   if (!benchFreq) benchFreq = 19200000;
   uint32_t lun = 0; uint64_t part = 0, partBlocks = 0;
-  if (!native_ufs_part_find("userdata", &lun, &part, &partBlocks)) { printf("ufsbench: no userdata\n"); return; }
+  if (!native_ufs_part_find("macosroot", &lun, &part, &partBlocks) &&
+      !native_ufs_part_find("userdata", &lun, &part, &partBlocks)) { printf("ufsbench: no macosroot or userdata\n"); return; }
   uint8_t *probe = static_cast<uint8_t *>(IOMallocAligned(4096, 4096));
   if (!probe) return;
   if (&native_ufs_dme_get) {
@@ -285,7 +286,9 @@ static void data_store_line(void)
     const uint64_t first = &native_data_persist_first_lba ? native_data_persist_first_lba : 0;
     uint32_t lun = 0;
     uint64_t udFirst = 0, udBlocks = 0;
-    if (!&native_ufs_part_find || !native_ufs_part_find("userdata", &lun, &udFirst, &udBlocks) || first < udFirst) udFirst = 0;
+    if (!&native_ufs_part_find ||
+        (!native_ufs_part_find("macosroot", &lun, &udFirst, &udBlocks) && !native_ufs_part_find("userdata", &lun, &udFirst, &udBlocks)) ||
+        first < udFirst) udFirst = 0;
     printf("SourceStorage: Data store st=%u %s hdr=%u ud+%llu n=%llu pages=%llu present=%llu wr=%llu cm=%llu er=%llu wb=%u fl=%llu "
            "vol=%u/%lluMiB\n",
            st, st < sizeof(names) / sizeof(names[0]) ? names[st] : "?", &native_data_persist_header ? native_data_persist_header : 9,
