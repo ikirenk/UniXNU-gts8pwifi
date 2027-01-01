@@ -16,11 +16,11 @@ soc_source = "sm8450"
 os_profile = "ipados-17.7.11-21H461"
 
 [userdata]
-# PLACEHOLDER from SM-X700 (gts8wifi) — MUST be updated from your live SM-X800 GPT (`sgdisk -p /dev/block/sda`)
-# before flashing any SHNGROOT/macOS image! Dual-boot: if a `macosroot` partition exists on LUN 0, RootLayout.h
-# selects `macosroot` automatically and leaves Android's `userdata` untouched; otherwise it falls back to `userdata`.
-first_lba = 3416064
-last_lba = 31064054
+# Verified live SM-X800 (X800XXS9DYI1) dual-boot `macosroot` partition (sda39, 55.47 GiB, 2 MiB-aligned).
+# Leaves Android `userdata` untouched at sda38 (3416064..16523263, 50.00 GiB). RootLayout.h selects
+# `macosroot` automatically when present and falls back to `userdata` on single-boot setups.
+first_lba = 16523264
+last_lba = 31065078
 lba_bytes = 4096
 
 
