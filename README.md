@@ -1,17 +1,30 @@
-# macOS on the Galaxy Tab S8 (SM-X700)
+# macOS on the Galaxy Tab S8+ (SM-X800)
 
-An experimental port of **macOS 27.3 (26C5035r)** to the **Samsung Galaxy Tab S8 Wi-Fi** (`gts8wifi`, Snapdragon 8 Gen 1 /
-SM8450), built with [UniXNU](https://github.com/UniXNU). macOS runs directly on the tablet, not in an emulator or a virtual
-machine app: the desktop, Finder, Safari and System Settings work, with touch, Wi-Fi, Bluetooth and USB devices.
+An experimental port of **macOS 27.3 (26C5035r)** to the **Samsung Galaxy Tab S8+ Wi-Fi** (`gts8pwifi`, Snapdragon 8 Gen 1 /
+SM8450, 2800×1752 AMOLED), built with [UniXNU](https://github.com/UniXNU) and ported from
+[Jakjjeong/UniXNU-gts8wifi](https://github.com/Jakjjeong/UniXNU-gts8wifi). It supports dual-booting alongside Android
+(`One UI 7.0`, bootloader binary ≤ `9`) by splitting internal `userdata` into `userdata` (Android) + `macosroot` (macOS).
+See [PORTING-SM-X800.md](PORTING-SM-X800.md) for the SM-X800 hardware deltas, dual-boot layout, backup, and rollback guide.
 
 > [!WARNING]
 > **This is a hobby project and not a ready-to-flash ROM.** There is no image to download. You need an unlocked bootloader,
-> TWRP, a Linux PC and the patience to build everything yourself. **Installing it erases everything on the tablet**, and it
+> TWRP, a Linux PC and the patience to build everything yourself. **Dual-boot repartitioning erases Android data**, and macOS
 > can overheat, crash or lose your files. You do this at your own risk.
 
-## What works
+## Current SM-X800 (`gts8pwifi`) Status
 
-Tested on one SM-X700 only.
+- **Verified on SM-X800 (`X800XXS9DYI1`, One UI 7, 8 GiB RAM):**
+  - TWRP 3.7.0 (`twrp-12.1`) built via [`.github/workflows/twrp-gts8p.yml`](.github/workflows/twrp-gts8p.yml) + `vbmeta_disabled.tar` (`--flags 3`).
+  - Read-only stock backup & binary GPT backup (`scripts/dualboot/backup-and-dump.sh`).
+  - Stage 0 Silicium UEFI boot on the `2800×1752` AMOLED panel (`qcom,board-id = <0x10008 0x04>`, `0xb8000000 + 0x2b00000` splash).
+- **Ported from SM-X700 and in bring-up:**
+  - `S6TUUM1 AMSA24VU01` 11-bit DCS `0x51` backlight driver (`package/Gts8Backlight.cpp`).
+  - STMicroelectronics `FTS1BA90A` (`0x49`) touch driver (`package/Gts8TouchProbe.cpp`).
+  - Dual-boot root layout preferring `macosroot` over `userdata` (`drivers/ShengUfs/RootLayout.h`).
+
+## Upstream Feature Matrix (SM-X700 Reference)
+
+The table below reflects what works on the closely related upstream SM-X700 (`gts8wifi`) port that this repository is ported from.
 
 | Feature | Status |
 | --- | --- |
@@ -60,22 +73,26 @@ publish built boot images either, since they contain both.
 | `tools/camera/` | The macOS camera extension and a camera test |
 | `drivers/Ath11kWifi/` | Builds Linux's ath11k driver for XNU from fetched sources |
 | `patches/` | Changes to XNU and UniXNU |
-| `scripts/` | Build, packaging and test scripts |
-| `board.toml`, `configs/`, `dts/` | The board's configuration |
+| `scripts/` | Build, packaging and test scripts (`scripts/dualboot/` holds SM-X800 backup, split, switch, and rollback scripts) |
+| `board.toml`, `configs/`, `dts/` | The board's configuration (`gts8pwifi` / SM-X800) |
+| `PORTING-SM-X800.md` | SM-X800 porting notes, hardware deltas, dual-boot split, and rollback guide |
 | `docs/macos-data-seed.md` | Making the macOS account and data volume |
 | `docs/macos-wifi.md` | How Wi-Fi works and how to build it in |
 | `docs/macos-camera.md` | How the cameras work and how to build them in |
-| `.github/workflows/` | The parts that must be built on a Mac runner |
+| `.github/workflows/` | macOS runner workflows plus `twrp-gts8p.yml` (builds TWRP 3.7.0 for `gts8p` / SM-X800) |
 
 ## Building
 
-There is no complete step-by-step guide yet. In short: the kernel, the graphics runtime and the data volume are built by the
-GitHub workflows in your own fork, with your own secrets (Wi-Fi has one more, see `docs/macos-wifi.md`); the boot image is then put together on a Linux PC with
-UniXNU and written to the `boot` partition from TWRP.
+See [PORTING-SM-X800.md](PORTING-SM-X800.md) for the SM-X800 dual-boot workflow. In short: TWRP is built by
+`.github/workflows/twrp-gts8p.yml` (no secrets needed), the macOS kernel, graphics runtime, Wi-Fi service, and data volume are
+built by the `macos-*.yml` workflows in your own fork with your own secrets (`ARTIFACT_KEY`, `UNIXNU_ACCOUNT_PASSWORD`), and
+the boot image is assembled on a Linux PC with UniXNU and written to the `boot` partition from TWRP.
 
 ## Credits
 
-This port stands on [UniXNU](https://github.com/UniXNU) and its device ports, above all the Xiaomi 12 port
+This port is based on [Jakjjeong/UniXNU-gts8wifi](https://github.com/Jakjjeong/UniXNU-gts8wifi) (Galaxy Tab S8 / SM-X700),
+with SM-X800 hardware facts and bring-up references from [aaronsb/sm-x800-linux](https://github.com/aaronsb/sm-x800-linux).
+Upstream stands on [UniXNU](https://github.com/UniXNU) and its device ports, above all the Xiaomi 12 port
 ([UniXNU-cupid](https://github.com/obaosp/UniXNU-cupid)), which this repository started from, and the Xiaomi ports whose
 audio, storage, display and network code it reuses. Wi-Fi is Linux's ath11k, mac80211 and cfg80211 on UniXNU's
 [Ath12kWifi](https://github.com/UniXNU/Ath12kWifi) module, with wpa_supplicant. The firmware side uses [Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium). Hardware details come from mainline Linux
