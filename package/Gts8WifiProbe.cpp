@@ -518,7 +518,7 @@ bool powerAndLink() {
   const unsigned off = readRails();
   unsigned vote = 0;
   for (unsigned i = 0; i < kRailCount; ++i)
-    if ((off & (1u << i)) && kRails[i].phy) vote |= 1u << i;
+    if (kRails[i].phy && !(gts8_wifi_stats[4] & (1u << i))) vote |= 1u << i;
   if (off & ~vote) LOG("rails: %x read off; WCN6855 rails are never voted here (Bluetooth runs on them)", off & ~vote);
   if (vote) { rpmhVote(vote, false); IOSleep(5); readRails(); }
   if (gAonVote) aonVote();

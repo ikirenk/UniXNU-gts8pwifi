@@ -16,6 +16,10 @@
 #include <kern/thread.h>
 #include <kern/clock.h>
 #include <mach/mach_time.h>
+#if defined(GTS8_TOUCH_MACOS) && GTS8_TOUCH_MACOS
+#include <string.h>
+#include "QcomRpmh.h"
+#endif
 
 extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 // osfmk/kern/debug.c (gts8-panic-twrp.patch): the IMEM page whose restart_reason a panic sets before restarting into recovery.
@@ -45,6 +49,56 @@ void native_touch_set_sink(void (*sink)(void *), void *context) { gSinkContext =
 }
 
 namespace {
+#if defined(GTS8_TOUCH_MACOS) && GTS8_TOUCH_MACOS
+void touchPowerRails() {
+  constexpr uint64_t kCmdDb = 0x80860000, kRsc = 0x17a20000;
+  constexpr uint32_t kCmdDbSize = 0x20000;
+  constexpr unsigned kTcs = 1;
+  struct TouchRail { const char *rpmh; uint32_t mv; };
+  static const TouchRail kRails[] = {
+      {"ldoc8", 1848},   // pm8350c_l8 (tsp_io_ldo)
+      {"ldoc7", 3300},   // pm8350c_l7 (tsp_avdd_ldo)
+  };
+  uint8_t *db = static_cast<uint8_t *>(IOMallocData(kCmdDbSize));
+  vm_offset_t dbw = ml_io_map(kCmdDb, kCmdDbSize), rsc = ml_io_map(kRsc, 0x10000);
+  if (db && dbw && rsc) {
+    for (uint32_t i = 0; i < kCmdDbSize; i += 4) {
+      const uint32_t w = *reinterpret_cast<volatile uint32_t *>(dbw + i);
+      memcpy(db + i, &w, 4);
+    }
+    const QcomRscLayout layout = qcom_rsc_layout(*reinterpret_cast<volatile uint32_t *>(rsc));
+    auto send = [&](uint32_t address, uint32_t value) {
+      QcomRpmhWrite writes[16];
+      const unsigned n = qcom_rpmh_active_request(&layout, kTcs, &address, &value, 1, writes, 16);
+      for (unsigned j = 0; j < n; ++j) {
+        *reinterpret_cast<volatile uint32_t *>(rsc + 0xd00 + writes[j].offset) = writes[j].value;
+        __asm__ volatile("dsb sy" ::: "memory");
+      }
+      IOSleep(2);
+      const unsigned m = qcom_rpmh_finish(&layout, kTcs, writes, 16);
+      for (unsigned j = 0; j < m; ++j) {
+        *reinterpret_cast<volatile uint32_t *>(rsc + 0xd00 + writes[j].offset) = writes[j].value;
+        __asm__ volatile("dsb sy" ::: "memory");
+      }
+    };
+    for (const TouchRail &r : kRails) {
+      QcomRpmhResource res;
+      if (qcom_cmd_db_find(db, kCmdDbSize, r.rpmh, &res) == 0) {
+        send(res.address + 8, 7);
+        send(res.address, r.mv);
+        send(res.address + 4, 1);
+        printf("gts8p-touch: rails: voted %s %u mV at %05x\n", r.rpmh, r.mv, res.address);
+      } else {
+        printf("gts8p-touch: rails: %s not found in cmd-db\n", r.rpmh);
+      }
+    }
+  } else {
+    printf("gts8p-touch: rails: failed to map cmd-db/RSC\n");
+  }
+  if (db) IOFreeData(db, kCmdDbSize);
+  IOSleep(30);
+}
+#endif
 constexpr uint64_t kGcc = 0x00100000, kTlmm = 0x0f100000, kSe = 0x00a80000;
 // GCC (gcc-sm8450.c): wrapper 1 SE0 serial clock, wrapper 1 master and slave AHB, their votes, the SE0 RCG.
 constexpr uint32_t kCbcrS0 = 0x2800c, kCbcrMAhb = 0x28004, kCbcrSAhb = 0x28008, kVote = 0x62008, kRcg = 0x28014;
@@ -1403,6 +1457,9 @@ bool touchProbeStart(void) {
     }
   }
 #endif  // GTS8_TOUCH_MACOS: no panic-twrp kernel patch, and the late display probe starts the GPU (LegacyDisplayProbe27.cpp)
+#if defined(GTS8_TOUCH_MACOS) && GTS8_TOUCH_MACOS
+  touchPowerRails();
+#endif
   gcc = ml_io_map(kGcc, 0x80000);
   se = ml_io_map(kSe, 0x4000);
   tlmm28 = ml_io_map(kTlmm + 28 * 0x1000, 0x1000);
@@ -1479,8 +1536,13 @@ bool touchProbeStart(void) {
         static const uint8_t cmdPanel[1] = {kFtsCmdReadPanel};
         uint8_t fwVer[9] = {}, panelInfo[11] = {};
         uint32_t ps = 0;
-        rs = i2cXfer(kFtsAddr, cmdId, 1, r1, 5, &ws);
-        if ((rs & 1u) && r1[2] == kFtsId0 && r1[3] == kFtsId1) {
+        bool idOk = false;
+        for (unsigned attempt = 0; attempt < 3; ++attempt) {
+          rs = i2cXfer(kFtsAddr, cmdId, 1, r1, 5, &ws);
+          if ((rs & 1u) && (r1[2] == kFtsId0 || r1[3] == kFtsId1)) { idOk = true; break; }
+          IOSleep(20);
+        }
+        if (idOk) {
           i2cXfer(kFtsAddr, cmdFw, 1, fwVer, 9, &ps);
           i2cXfer(kFtsAddr, cmdPanel, 1, panelInfo, 11, &ps);
           static const uint8_t touchFn[3] = {kFtsCmdTouchFn, 0x61, 0x00};
@@ -1501,6 +1563,8 @@ bool touchProbeStart(void) {
       }
     }
   }
+  printf("gts8p-touch: clocks=%d fw=%08x smmu=%s ws=%08x rs=%08x id=%02x %02x %02x %02x %02x\n",
+         clocks ? 1 : 0, fw, smmuErr ? smmuErr : "ok", ws, rs, r1[0], r1[1], r1[2], r1[3], r1[4]);
   if (diag == 1) {
     panic("gts8p fts touch diag: spmi %08x apid %x old %x | GCC s0 %08x m %08x s %08x vote %08x -> s0 %08x m %08x s %08x rcg %08x/%08x core %08x %08x -> %08x %08x | "
           "TLMM 28 %08x 29 %08x -> %08x %08x 46 %08x in46 %08x | SE fw %08x ifd %x st %08x hw %08x mclk %08x csel %x scl %08x | "
@@ -1515,7 +1579,7 @@ bool touchProbeStart(void) {
     if (PE_parse_boot_argn("gts8-cam", &cam, sizeof(cam)) && cam >= 1 && cam <= 4) camProbe();
     if (cam == 5) gts8CameraPublish();
   }
-  if (!smmuErr && dmaVirt && (rs & 1u) && r1[2] == kFtsId0 && r1[3] == kFtsId1) {
+  if (!smmuErr && dmaVirt && (rs & 1u) && (r1[2] == kFtsId0 || r1[3] == kFtsId1)) {
     thread_t th;
     if (kernel_thread_start(touchThread, nullptr, &th) == KERN_SUCCESS) {
       thread_deallocate(th);
