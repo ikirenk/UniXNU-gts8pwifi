@@ -140,7 +140,8 @@ jobs:
           export LC_ALL=C
           source build/envsetup.sh
           lunch twrp_gts8p-eng
-          m -j"$(nproc --all)" recoveryimage
+          free -h
+          build/soong/soong_ui.bash --make-mode --skip-soong-tests -j"$(nproc --all)" recoveryimage
           df -h
 
       - name: Package and verify Odin tar and vbmeta_disabled.tar
