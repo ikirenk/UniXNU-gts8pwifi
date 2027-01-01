@@ -102,7 +102,7 @@ esac
 
 UD_REAL="$("$ADB" shell 'readlink -f /dev/block/by-name/userdata' | tr -d '\r')"
 DISK="$(echo "$UD_REAL" | sed -E 's/[0-9]+$//')"
-CUR_GUID="$("$ADB" shell "sgdisk -p $DISK" | tr -d '\r' | sed -n 's/^Disk identifier (GUID): //p' | head -n 1)"
+CUR_GUID="$("$ADB" shell "sgdisk --print $DISK" | tr -d '\r' | sed -n 's/^Disk identifier (GUID): //p' | head -n 1)"
 [ -n "$CUR_GUID" ] || die "could not read live Disk identifier (GUID) from $DISK"
 [ "$CUR_GUID" = "$DISK_GUID" ] || die "Disk GUID mismatch! live='$CUR_GUID' backup='$DISK_GUID' — refusing to write!"
 

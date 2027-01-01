@@ -63,7 +63,7 @@ if [ ! -s "$OUT/gpt-userdata-lun-backup.bin" ]; then
     echo "ERROR: binary GPT backup is empty!" >&2
     exit 1
 fi
-"$ADB" shell "sgdisk -p $UD_DISK" | tr -d '\r' > "$OUT/gpt-userdata-lun-print.txt"
+"$ADB" shell "sgdisk --print $UD_DISK" | tr -d '\r' > "$OUT/gpt-userdata-lun-print.txt"
 "$ADB" shell "sgdisk --info=$UD_PART_NUM $UD_DISK" | tr -d '\r' > "$OUT/gpt-userdata-info.txt"
 
 DISK_GUID="$(sed -n 's/^Disk identifier (GUID): //p' "$OUT/gpt-userdata-lun-print.txt" | head -n 1)"
