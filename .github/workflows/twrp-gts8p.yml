@@ -1,0 +1,170 @@
+name: Build TWRP (gts8p / SM-X800)
+
+# Compiles TWRP 3.7.0 (twrp-12.1) for Samsung Galaxy Tab S8+ (gts8p / SM-X800)
+# from the intact afaneh92 device-tree fork (Mossic916/android_device_samsung_gts8p).
+# No repository secrets are required.
+
+on:
+  workflow_dispatch:
+    inputs:
+      device_tree_url:
+        description: "Device tree Git repository URL"
+        required: false
+        default: "https://github.com/Mossic916/android_device_samsung_gts8p.git"
+        type: string
+      device_tree_branch:
+        description: "Device tree branch"
+        required: false
+        default: "android-12.1"
+        type: string
+      manifest_branch:
+        description: "minimal-manifest-twrp branch"
+        required: false
+        default: "twrp-12.1"
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  twrp:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    env:
+      BUILD_DIR: ${{ runner.temp }}/twrp-build
+      DEVICE_TREE_URL: ${{ inputs.device_tree_url || 'https://github.com/Mossic916/android_device_samsung_gts8p.git' }}
+      DEVICE_TREE_BRANCH: ${{ inputs.device_tree_branch || 'android-12.1' }}
+      MANIFEST_BRANCH: ${{ inputs.manifest_branch || 'twrp-12.1' }}
+    steps:
+      - name: Free runner disk space
+        run: |
+          set -euo pipefail
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/lib/android \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            /usr/local/share/powershell
+          sudo apt-get clean
+          df -h
+
+      - name: Install AOSP/TWRP build dependencies and repo
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc \
+            bison \
+            build-essential \
+            ccache \
+            cpio \
+            curl \
+            flex \
+            g++-multilib \
+            gcc-multilib \
+            git \
+            git-lfs \
+            gnupg \
+            gperf \
+            imagemagick \
+            lib32ncurses5-dev \
+            lib32readline-dev \
+            lib32z1-dev \
+            libelf-dev \
+            liblz4-tool \
+            libncurses5 \
+            libncurses5-dev \
+            libsdl1.2-dev \
+            libssl-dev \
+            libxml2 \
+            libxml2-utils \
+            lzop \
+            pngcrush \
+            python-is-python3 \
+            rsync \
+            schedtool \
+            squashfs-tools \
+            xsltproc \
+            zip \
+            zlib1g-dev
+          sudo curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo
+          sudo chmod 755 /usr/local/bin/repo
+          repo --version || true
+
+      - name: Sync minimal-manifest-twrp and gts8p device tree
+        run: |
+          set -euo pipefail
+          git config --global user.name "twrp-builder"
+          git config --global user.email "twrp-builder@local"
+          git config --global color.ui false
+          mkdir -p "$BUILD_DIR"
+          cd "$BUILD_DIR"
+          repo init --depth=1 \
+            -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git \
+            -b "$MANIFEST_BRANCH"
+          repo sync -c --no-clone-bundle --no-tags --optimized-fetch --prune -j"$(nproc --all)"
+          rm -rf device/samsung/gts8p
+          git clone --depth=1 -b "$DEVICE_TREE_BRANCH" "$DEVICE_TREE_URL" device/samsung/gts8p
+          chmod +x device/samsung/gts8p/mkbootimg
+          git -C device/samsung/gts8p log -1 --oneline
+
+      - name: Build recoveryimage (twrp_gts8p-eng)
+        run: |
+          set -eo pipefail
+          cd "$BUILD_DIR"
+          export ALLOW_MISSING_DEPENDENCIES=true
+          export LC_ALL=C
+          source build/envsetup.sh
+          lunch twrp_gts8p-eng
+          m -j"$(nproc --all)" recoveryimage
+
+      - name: Package and verify Odin tar and vbmeta_disabled.tar
+        run: |
+          set -euo pipefail
+          cd "$BUILD_DIR"
+          RECOVERY_IMG="out/target/product/gts8p/recovery.img"
+          [ -f "$RECOVERY_IMG" ] || { echo "::error::$RECOVERY_IMG not found"; exit 1; }
+          SIZE="$(stat -c%s "$RECOVERY_IMG")"
+          MAX_SIZE=104857600
+          echo "recovery.img size: $SIZE bytes (limit: $MAX_SIZE bytes)"
+          [ "$SIZE" -gt 0 ] || { echo "::error::recovery.img is empty"; exit 1; }
+          [ "$SIZE" -le "$MAX_SIZE" ] || { echo "::error::recovery.img exceeds 100 MiB partition size"; exit 1; }
+
+          mkdir -p upload
+          cp "$RECOVERY_IMG" upload/recovery.img
+          tar -H ustar -cf upload/twrp-gts8p-SM-X800.tar -C out/target/product/gts8p recovery.img
+          echo "=== twrp-gts8p-SM-X800.tar contents ==="
+          tar -tvf upload/twrp-gts8p-SM-X800.tar
+          file upload/twrp-gts8p-SM-X800.tar
+
+          if [ -f external/avb/avbtool.py ]; then
+            python3 external/avb/avbtool.py make_vbmeta_image \
+              --flags 3 \
+              --padding_size 4096 \
+              --output upload/vbmeta.img
+            python3 external/avb/avbtool.py info_image --image upload/vbmeta.img
+            tar -H ustar -cf upload/vbmeta_disabled.tar -C upload vbmeta.img
+            rm -f upload/vbmeta.img
+            echo "=== vbmeta_disabled.tar contents ==="
+            tar -tvf upload/vbmeta_disabled.tar
+            file upload/vbmeta_disabled.tar
+          else
+            echo "::warning::external/avb/avbtool.py not found; skipping vbmeta_disabled.tar generation"
+          fi
+
+          (cd upload && sha256sum ./* > SHA256SUMS)
+          echo "=== upload/SHA256SUMS ==="
+          cat upload/SHA256SUMS
+          ls -lh upload/
+
+      - name: Upload TWRP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: twrp-gts8p-SM-X800
+          path: ${{ runner.temp }}/twrp-build/upload/
+          retention-days: 30
