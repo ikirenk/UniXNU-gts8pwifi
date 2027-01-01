@@ -35,7 +35,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     env:
-      BUILD_DIR: ${{ runner.temp }}/twrp-build
+      BUILD_DIR: /tmp/twrp-build
       DEVICE_TREE_URL: ${{ inputs.device_tree_url || 'https://github.com/Mossic916/android_device_samsung_gts8p.git' }}
       DEVICE_TREE_BRANCH: ${{ inputs.device_tree_branch || 'android-12.1' }}
       MANIFEST_BRANCH: ${{ inputs.manifest_branch || 'twrp-12.1' }}
@@ -166,5 +166,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: twrp-gts8p-SM-X800
-          path: ${{ runner.temp }}/twrp-build/upload/
+          path: /tmp/twrp-build/upload/
           retention-days: 30
