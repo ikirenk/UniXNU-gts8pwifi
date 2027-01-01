@@ -197,7 +197,7 @@ void seGeniInitOn(vm_offset_t se) {
 }
 void seGeniReinit() { seGeniInitOn(se); }
 
-static bool ftsApplyEvent(const uint8_t *ev, bool active[kSlots], int slotX[kSlots], int slotY[kSlots]) {
+bool ftsApplyEvent(const uint8_t *ev, bool active[kSlots], int slotX[kSlots], int slotY[kSlots]) {
   const unsigned eid = ev[0] & 0x3u;
   if (eid == 0) {
     const unsigned tid = (ev[0] >> 2) & 0xfu;
@@ -1428,7 +1428,7 @@ bool touchProbeStart(void) {
   IODelay(50);
   uint32_t p28b = rd(tlmm28, 0), p29b = rd(tlmm29, 0);
 
-  uint32_t fw = 0, ifd = 0, st = 0, hw = 0, mclk = 0, csel = 0, scl = 0, ws = 0, rs = 0, ws2 = 0, rs2 = 0;
+  uint32_t fw = 0, ifd = 0, st = 0, hw = 0, mclk = 0, csel = 0, scl = 0, ws = 0, rs = 0;
   uint8_t r1[8] = {}, r2[8] = {};
   uint32_t smmuState = 0, pageStatus = 0, dmaMode = 0, gsiEv = 0, genCfg = 0, txIn = 0;
   const char *smmuErr = nullptr;
@@ -1482,7 +1482,7 @@ bool touchProbeStart(void) {
         rs = i2cXfer(kFtsAddr, cmdId, 1, r1, 5, &ws);
         if ((rs & 1u) && r1[2] == kFtsId0 && r1[3] == kFtsId1) {
           i2cXfer(kFtsAddr, cmdFw, 1, fwVer, 9, &ps);
-          i2cXfer(kFtsAddr, cmdPanel, 1, panelInfo, 11, &ws2);
+          i2cXfer(kFtsAddr, cmdPanel, 1, panelInfo, 11, &ps);
           static const uint8_t touchFn[3] = {kFtsCmdTouchFn, 0x61, 0x00};
           static const uint8_t clearAll[1] = {kFtsCmdClearAll};
           static const uint8_t scanOn[3] = {0xA0, 0x00, 0x01};
