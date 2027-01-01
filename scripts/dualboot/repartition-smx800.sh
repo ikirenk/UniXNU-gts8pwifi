@@ -20,12 +20,12 @@
 
 set -eu
 
-ANDROID_GIB=30
+ANDROID_GIB=50
 EXECUTE=0
 BACKUP_PATH=/tmp/gpt-smx800-before-split.bin
 ALIGN=512                 # 512 * 4096 = 2 MiB alignment
 MIN_ANDROID_GIB=16
-MIN_MACOS_GIB=48
+MIN_MACOS_GIB=40
 MACOS_GUID=0FC63DAF-8483-4772-8E79-3D69D8477DE4
 
 say() { echo "[smx800-split] $*"; }
@@ -161,7 +161,7 @@ say "Current userdata: $UD_FIRST..$UD_LAST ($(awk -v f="$UD_FIRST" -v l="$UD_LAS
 say "Planned split:"
 say "  userdata  (entry $PART_NUM): $UD_FIRST..$UD_NEW_LAST (${ANDROID_ACTUAL_GIB} GiB, Type=$UD_TYPE)"
 say "  macosroot (entry $NEXT_NUM): $MR_FIRST..$UD_LAST (${MACOS_ACTUAL_GIB} GiB, Type=$MACOS_GUID)"
-say "Suggested macos-roots.yml data_gib: <= $MAX_DATA_GIB (recommended for 128 GB dual-boot: 48)"
+say "Suggested macos-roots.yml data_gib: <= $MAX_DATA_GIB (128 GB presets: 32 for 50 GiB Android, 20 for 60 GiB Android, 48 for 30 GiB Android)"
 say "board.toml [userdata] values for macosroot:"
 say "  first_lba = $MR_FIRST"
 say "  last_lba  = $UD_LAST"

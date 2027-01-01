@@ -44,8 +44,8 @@ on:
         description: "Region, such as ko_KR or en_US (empty = the OS default)"
         default: ""
       data_gib:
-        description: "Data volume size in GiB (48 for 128 GB dual-boot: ~30 GiB Android / ~75 GiB macosroot; 84 for single-boot 128 GB macOS-only)"
-        default: "48"
+        description: "Data volume size in GiB (128 GB presets: 32 for ~50 GiB Android/~55.5 GiB macosroot; 20 for ~60 GiB Android; 48 for ~30 GiB Android; 84 for single-boot macOS-only)"
+        default: "32"
 
 permissions:
   contents: read

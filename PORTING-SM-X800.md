@@ -14,13 +14,15 @@ This branch (`gts8pwifi-port`) adapts [`Jakjjeong/UniXNU-gts8wifi`](https://gith
   - `dtbo`: `sda34` (8 MiB)
   - `vbmeta`: `sde20`
   - `userdata`: `sda38` (~`105.5 GiB` on a 128 GB tablet)
-- **Recommended 128 GB Dual-Boot Split:**
-  | Partition | Size | Purpose |
-  |---|---:|---|
-  | `userdata` (entry #38) | **~30 GiB** | One UI 7.0 data & apps (encrypted; Android regenerates keys after Format Data) |
-  | `macosroot` (entry #39) | **~75.5 GiB** | macOS `SHNGROOT` (~20 GiB OS/SystemOS + **`data_gib = 48` GiB** Data + 1 GiB log/fw reserve ≈ 69 GiB used, ~6.5 GiB headroom) |
+- **Recommended 128 GB Dual-Boot Splits (Android-first for notes & apps):**
+  | Preset | `userdata` (Android) | `macosroot` (macOS) | `macos-roots.yml` `data_gib` | Notes |
+  |---|---:|---:|---:|---|
+  | **Default (Recommended)** | **~50 GiB** | **~55.5 GiB** | **`32`** | Plenty of room for notes/apps on One UI 7.0; ~20 GiB OS + 32 GiB Data + 1 GiB reserve ≈ 53 GiB used |
+  | **Max Android** | **~60 GiB** | **~45.5 GiB** | **`20`** | Tighter macOS Data volume (~20 GiB usable for apps/files; use USB-C drives for extra storage) |
+  | **Balanced / Max macOS** | **~30 GiB** | **~75.5 GiB** | **`48`** | More macOS headroom (~48 GiB Data) |
+  | **Single-boot macOS-only** | *(replaced)* | *(~105.5 GiB)* | **`84`** | No dual-boot; skips repartitioning |
 
-  *(Other options: `--android-gib 20` gives ~85.5 GiB `macosroot` and allows `data_gib=60`; single-boot macOS-only skips splitting and uses `data_gib=84` directly on `userdata`.)*
+  > **Back up your notes first!** Unlocking the bootloader AND repartitioning `userdata` both erase Android user data. Back up Samsung Notes / files via **Samsung Cloud, Smart Switch, or USB** before unlocking.
 - **Why NOT boot macOS from an external USB-C drive / microSD?**
   - `Gts8UsbHost.cpp` starts USB 2.0 host (480 Mbps) **late in boot after the root volume is already mounted**, and there is **no microSD XNU driver**.
   - However, once booted from internal `macosroot`, **external USB-C flash drives / hubs / SSDs work inside macOS** (`AppleUSBMassStorage` + `IOUSBHostFamily` are already prelinked) for extra app/media storage.
@@ -33,29 +35,36 @@ This branch (`gts8pwifi-port`) adapts [`Jakjjeong/UniXNU-gts8wifi`](https://gith
 
 ---
 
-## 1b. Dual-Boot Toolkit (`scripts/dualboot/`) & Host Workspace
+## 1b. Dual-Boot & Rollback Toolkit (`scripts/dualboot/`)
 
 On this PC, `/run/media/tiebreaker/a/` has **431 GiB free** — use it for backups and large UniXNU builds (e.g., `--out /run/media/tiebreaker/a/unixnu-out`).
 
-1. **Back up stock partitions & dump live SM-X800 facts (read-only, run in TWRP):**
+1. **Back up stock partitions, GPT & calibration (read-only, run in TWRP):**
    ```sh
    bash scripts/dualboot/backup-and-dump.sh /run/media/tiebreaker/a/smx800-backup
    ```
-   Pulls `boot-stock.img`, `vendor_boot-stock.img`, `dtbo-stock.img`, `vbmeta-stock.img`, binary GPT backup, `/proc/iomem`, `/proc/partitions`, `by-name`, `getprop`, `stock-fdt.dtb`, and `SHA256SUMS`.
-2. **Split `userdata` into `userdata` (~30 GiB) + `macosroot` (~75.5 GiB) (run in TWRP):**
+   Pulls `boot-stock.img`, `vendor_boot-stock.img`, `recovery-stock.img`, `dtbo-stock.img`, `vbmeta-stock.img`, read-only insurance copies of `efs`/`sec_efs`/`persist`, binary GPT backup (`gpt-userdata-lun-backup.bin`), `backup-meta.env`, `/proc/iomem`, `/proc/partitions`, `by-name`, `getprop`, `stock-fdt.dtb`, and `SHA256SUMS`.
+2. **Split `userdata` into `userdata` (~50 GiB) + `macosroot` (~55.5 GiB) (run in TWRP):**
    ```sh
    adb push scripts/dualboot/repartition-smx800.sh /tmp/
-   adb shell sh /tmp/repartition-smx800.sh --android-gib 30             # dry-run first!
-   adb shell sh /tmp/repartition-smx800.sh --android-gib 30 --execute   # applies split
+   adb shell sh /tmp/repartition-smx800.sh --android-gib 50             # dry-run first!
+   adb shell sh /tmp/repartition-smx800.sh --android-gib 50 --execute   # applies split
    adb pull /tmp/gpt-smx800-before-split.bin /run/media/tiebreaker/a/smx800-backup/
    ```
-   *If the kernel still caches the old `userdata` size, finish with `Reboot → Recovery` then `Wipe → Format Data` in TWRP.* Copy the printed `first_lba` and `last_lba` of `macosroot` into `board.toml [userdata]`.
+   *(Pass `--android-gib 60` if you want even more Android space.) If the kernel still caches the old `userdata` size, finish with `Reboot → Recovery` then `Wipe → Format Data` in TWRP.* Copy the printed `first_lba` and `last_lba` of `macosroot` into `board.toml [userdata]`.
 3. **Switch OS safely (run in TWRP or rooted One UI 7.0):**
    ```sh
    sh switch-os.sh /path/to/boot-stock.img --reboot    # boot One UI 7.0
    sh switch-os.sh /path/to/boot-macos.img --reboot    # boot macOS
    ```
    Verifies `ANDROID!` magic, 96 MiB size bound, and full readback SHA-256 before rebooting.
+4. **Roll back to the original 128 GB partition table (fast TWRP restore):**
+   ```sh
+   bash scripts/dualboot/restore-partition-table.sh /run/media/tiebreaker/a/smx800-backup             # dry-run first!
+   bash scripts/dualboot/restore-partition-table.sh /run/media/tiebreaker/a/smx800-backup --execute   # restores GPT + boot
+   ```
+   Verifies local + remote SHA-256 checksums, confirms live Disk GUID matches `backup-meta.env`, restores `boot-stock.img` with readback verification (skip with `--no-boot`), atomically restores `gpt-userdata-lun-backup.bin`, verifies `macosroot` is removed and full `userdata` bounds returned, and formats `metadata`/`userdata` (or instructs `Reboot → Recovery → Format Data` if the kernel caches the old size).
+   - **Nuclear fallback (if TWRP itself is gone):** Boot Download Mode and flash the exact matching One UI 7.0 Odin firmware (`AP` + `BL` + `CSC` — **not** `HOME_CSC`) with **Re-Partition** using the PIT extracted from the CSC archive to return the entire UFS to stock factory layout.
 
 ---
 
