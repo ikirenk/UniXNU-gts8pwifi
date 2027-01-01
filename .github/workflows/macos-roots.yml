@@ -43,6 +43,9 @@ on:
       region:
         description: "Region, such as ko_KR or en_US (empty = the OS default)"
         default: ""
+      data_gib:
+        description: "Data volume size in GiB (48 for 128 GB dual-boot: ~30 GiB Android / ~75 GiB macosroot; 84 for single-boot 128 GB macOS-only)"
+        default: "48"
 
 permissions:
   contents: read
@@ -52,7 +55,7 @@ env:
   HOMEBREW_NO_INSTALL_CLEANUP: 1
   # The Data volume UUID the macOS kernel is built for (configs/gts8pwifi_macos_defconfig).
   DATA_VOLUME_UUID: 0EFFA492-888C-46B3-948D-B32709E450DE
-  DATA_GIB: "84"
+  DATA_GIB: ${{ inputs.data_gib }}
 
 defaults:
   run:
@@ -125,6 +128,12 @@ jobs:
         run: |
           set -euo pipefail
           set +x
+          case "$DATA_GIB" in
+            ''|*[!0-9]*) echo "::error::data_gib must be a positive integer (got '$DATA_GIB')"; exit 1 ;;
+          esac
+          if [ "$DATA_GIB" -lt 16 ] || [ "$DATA_GIB" -gt 200 ]; then
+            echo "::error::data_gib must be in 16..200 (got '$DATA_GIB')"; exit 1
+          fi
           [ -n "$UNIXNU_ACCOUNT_PASSWORD" ] || { echo "::error::UNIXNU_ACCOUNT_PASSWORD secret is not set (repository Settings > Secrets and variables > Actions)"; exit 1; }
           echo "::add-mask::$UNIXNU_ACCOUNT_PASSWORD"
           options=(--skip-setup --user-stdin --volume-uuid "$DATA_VOLUME_UUID" --idle-minutes "$IDLE_MINUTES")

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Pack firmware files into the raw table Gts8WifiFile.c reads from userdata's end reserve (512 MiB before the end).
+"""Pack firmware files into the raw table Gts8WifiFile.c reads from the end reserve of macosroot (dual-boot)
+or userdata (single-boot), 512 MiB before the end.
 Usage: pack-raw-firmware.py OUT.bin FILE...   then from TWRP:
-  dd if=OUT.bin of=/dev/block/by-name/userdata bs=4096 seek=<N>, N = userdata bytes / 4096 - 131072 COMPUTED ON THE HOST
+  TARGET=/dev/block/by-name/macosroot   # or /dev/block/by-name/userdata for single-boot
+  dd if=OUT.bin of="$TARGET" bs=4096 seek=<N>, N = TARGET bytes / 4096 - 131072 COMPUTED ON THE HOST
   (TWRP's shell arithmetic is 32-bit: it wrapped and wrote into the OS image once)
 The files are the tablet's own vendor firmware: never commit them or the packed table."""
 import os, struct, sys

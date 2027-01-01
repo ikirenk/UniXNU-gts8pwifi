@@ -4,7 +4,7 @@ This branch (`gts8pwifi-port`) adapts [`Jakjjeong/UniXNU-gts8wifi`](https://gith
 
 ---
 
-## 1. Dual-Boot & A/B Slots on `SM-X800`
+## 1. Dual-Boot & 128 GB Storage Plan on `SM-X800`
 
 - **There are NO A/B slots on the Galaxy Tab S8+.** Confirmed from `sm-x800-linux/device-facts/partitions-by-name.txt` (98 entries) and `slot-and-sizes.txt` (`slot_suffix` is empty):
   - `boot`: `sda25` (96 MiB = `98304 KiB`)
@@ -13,15 +13,49 @@ This branch (`gts8pwifi-port`) adapts [`Jakjjeong/UniXNU-gts8wifi`](https://gith
   - `super`: `sda28` (~10.4 GiB)
   - `dtbo`: `sda34` (8 MiB)
   - `vbmeta`: `sde20`
-  - `userdata`: `sda38`
+  - `userdata`: `sda38` (~`105.5 GiB` on a 128 GB tablet)
+- **Recommended 128 GB Dual-Boot Split:**
+  | Partition | Size | Purpose |
+  |---|---:|---|
+  | `userdata` (entry #38) | **~30 GiB** | One UI 7.0 data & apps (encrypted; Android regenerates keys after Format Data) |
+  | `macosroot` (entry #39) | **~75.5 GiB** | macOS `SHNGROOT` (~20 GiB OS/SystemOS + **`data_gib = 48` GiB** Data + 1 GiB log/fw reserve ≈ 69 GiB used, ~6.5 GiB headroom) |
+
+  *(Other options: `--android-gib 20` gives ~85.5 GiB `macosroot` and allows `data_gib=60`; single-boot macOS-only skips splitting and uses `data_gib=84` directly on `userdata`.)*
+- **Why NOT boot macOS from an external USB-C drive / microSD?**
+  - `Gts8UsbHost.cpp` starts USB 2.0 host (480 Mbps) **late in boot after the root volume is already mounted**, and there is **no microSD XNU driver**.
+  - However, once booted from internal `macosroot`, **external USB-C flash drives / hubs / SSDs work inside macOS** (`AppleUSBMassStorage` + `IOUSBHostFamily` are already prelinked) for extra app/media storage.
 - **How dual-boot works without A/B slots (same model as `ubuntu-galaxy-tab-s9-ultra`):**
-  1. Shrink `userdata` and create a separate **`macosroot`** partition on LUN 0 (`sda`) to hold the macOS `SHNGROOT` image.
-     - `drivers/ShengUfs/RootLayout.h`, `package/Gts8WifiFile.c`, and `package/SourceStorage.cpp` in this port are already patched to **prefer `macosroot`** and only fall back to `userdata` if `macosroot` does not exist.
-     - Android's `super`, `userdata`, and `vbmeta` (left at `AVB flags=2`) are never rewritten when switching systems.
-  2. Keep backups of both `boot.img` images (stock/Magisk One UI 7.0 `boot.img` and UniXNU macOS `boot.img`).
-  3. Switch systems by flashing the target `boot.img` from TWRP or a rooted Android shell (`dd if=... of=/dev/block/by-name/boot bs=4M && sync`).
+  1. `drivers/ShengUfs/RootLayout.h`, `package/Gts8WifiFile.c`, `package/SourceStorage.cpp`, and `scripts/host/read-mac-log.sh` are patched to **prefer `macosroot`** and only fall back to `userdata` if `macosroot` does not exist.
+  2. Android's `super`, `userdata`, and `vbmeta` (left at `AVB flags=2`) are never rewritten when switching systems.
+  3. Switch systems by running `scripts/dualboot/switch-os.sh` with either your saved One UI 7.0 `boot.img` or the UniXNU macOS `boot.img` (works in TWRP or rooted One UI 7.0 via `su`).
 - **Safe Stage 0 testing (before touching `userdata` at all!):**
-  - Flashing *only* the UniXNU `boot.img` does **not** wipe Android's `userdata`. It boots UEFI → UniXNU menu → XNU console / hardware probes and stops at root mount. Keep your stock `boot.img` backup handy to flash right back into One UI 7.0.
+  - Flashing *only* `gts8pwifi-stage0-uefi-boot.img` does **not** wipe Android's `userdata`. It boots UEFI → UniXNU menu (`2800×1752`). Use `switch-os.sh` to flash your stock `boot.img` back anytime.
+
+---
+
+## 1b. Dual-Boot Toolkit (`scripts/dualboot/`) & Host Workspace
+
+On this PC, `/run/media/tiebreaker/a/` has **431 GiB free** — use it for backups and large UniXNU builds (e.g., `--out /run/media/tiebreaker/a/unixnu-out`).
+
+1. **Back up stock partitions & dump live SM-X800 facts (read-only, run in TWRP):**
+   ```sh
+   bash scripts/dualboot/backup-and-dump.sh /run/media/tiebreaker/a/smx800-backup
+   ```
+   Pulls `boot-stock.img`, `vendor_boot-stock.img`, `dtbo-stock.img`, `vbmeta-stock.img`, binary GPT backup, `/proc/iomem`, `/proc/partitions`, `by-name`, `getprop`, `stock-fdt.dtb`, and `SHA256SUMS`.
+2. **Split `userdata` into `userdata` (~30 GiB) + `macosroot` (~75.5 GiB) (run in TWRP):**
+   ```sh
+   adb push scripts/dualboot/repartition-smx800.sh /tmp/
+   adb shell sh /tmp/repartition-smx800.sh --android-gib 30             # dry-run first!
+   adb shell sh /tmp/repartition-smx800.sh --android-gib 30 --execute   # applies split
+   adb pull /tmp/gpt-smx800-before-split.bin /run/media/tiebreaker/a/smx800-backup/
+   ```
+   *If the kernel still caches the old `userdata` size, finish with `Reboot → Recovery` then `Wipe → Format Data` in TWRP.* Copy the printed `first_lba` and `last_lba` of `macosroot` into `board.toml [userdata]`.
+3. **Switch OS safely (run in TWRP or rooted One UI 7.0):**
+   ```sh
+   sh switch-os.sh /path/to/boot-stock.img --reboot    # boot One UI 7.0
+   sh switch-os.sh /path/to/boot-macos.img --reboot    # boot macOS
+   ```
+   Verifies `ANDROID!` magic, 96 MiB size bound, and full readback SHA-256 before rebooting.
 
 ---
 

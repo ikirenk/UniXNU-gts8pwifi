@@ -1,13 +1,16 @@
 #!/bin/bash
-# Pull the macOS kernel message buffer that LegacyDisplayProbe27.cpp (log=1) writes to the last 32 MiB of userdata, from TWRP.
+# Pull the macOS kernel message buffer that LegacyDisplayProbe27.cpp (log=1) writes to the last 32 MiB of macosroot
+# (dual-boot) or userdata (single-boot), from TWRP.
 # GTS8LOG2 (default): an append-only stream of the message-buffer text (block 0 header, blocks 1.. the stream, wrapping after
 # 32 MiB). GTS8LOG1 (logring=1): the last 1 MiB ring.
 # Usage: read-mac-log.sh OUT.txt   (adb in PATH or ADB=..., the tablet in TWRP)
 set -euo pipefail
 ADB=${ADB:-adb}; OUT=${1:-mac-log.txt}
-SIZE=$($ADB shell 'blockdev --getsize64 /dev/block/by-name/userdata' | tr -d '\r')
+PART=$($ADB shell 'if [ -e /dev/block/by-name/macosroot ]; then echo /dev/block/by-name/macosroot; else echo /dev/block/by-name/userdata; fi' | tr -d '\r')
+SIZE=$($ADB shell "blockdev --getsize64 $PART" | tr -d '\r')
 SKIP=$(( SIZE / 4096 - 8192 ))
-$ADB exec-out "dd if=/dev/block/by-name/userdata bs=4096 skip=$SKIP count=8192 2>/dev/null" > "$OUT.raw"
+echo "Reading log from $PART (skip=$SKIP)"
+$ADB exec-out "dd if=$PART bs=4096 skip=$SKIP count=8192 2>/dev/null" > "$OUT.raw"
 python3 - "$OUT.raw" "$OUT" <<'PY'
 import struct, sys
 d = open(sys.argv[1], 'rb').read()
