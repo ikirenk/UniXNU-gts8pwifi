@@ -37,11 +37,11 @@ This branch (`gts8pwifi-port`) adapts [`Jakjjeong/UniXNU-gts8wifi`](https://gith
 
 ## 1b. Dual-Boot & Rollback Toolkit (`scripts/dualboot/`)
 
-On this PC, `/run/media/tiebreaker/a/` has **431 GiB free** — use it for backups and large UniXNU builds (e.g., `--out /run/media/tiebreaker/a/unixnu-out`).
+On your Linux PC, make sure you have **~60 GiB free** for backups and large UniXNU builds (e.g., `--out /path/to/unixnu-out`).
 
 1. **Back up stock partitions, GPT & calibration (read-only, run in TWRP):**
    ```sh
-   bash scripts/dualboot/backup-and-dump.sh /run/media/tiebreaker/a/smx800-backup
+   bash scripts/dualboot/backup-and-dump.sh ./smx800-backup
    ```
    Pulls `boot-stock.img`, `vendor_boot-stock.img`, `recovery-stock.img`, `dtbo-stock.img`, `vbmeta-stock.img`, read-only insurance copies of `efs`/`sec_efs`/`persist`, binary GPT backup (`gpt-userdata-lun-backup.bin`), `backup-meta.env`, `/proc/iomem`, `/proc/partitions`, `by-name`, `getprop`, `stock-fdt.dtb`, and `SHA256SUMS`.
 2. **Split `userdata` into `userdata` (~50 GiB) + `macosroot` (~55.5 GiB) (run in TWRP):**
@@ -49,7 +49,7 @@ On this PC, `/run/media/tiebreaker/a/` has **431 GiB free** — use it for backu
    adb push scripts/dualboot/repartition-smx800.sh /tmp/
    adb shell sh /tmp/repartition-smx800.sh --android-gib 50             # dry-run first!
    adb shell sh /tmp/repartition-smx800.sh --android-gib 50 --execute   # applies split
-   adb pull /tmp/gpt-smx800-before-split.bin /run/media/tiebreaker/a/smx800-backup/
+   adb pull /tmp/gpt-smx800-before-split.bin ./smx800-backup/
    ```
    *(Pass `--android-gib 60` if you want even more Android space.) If the kernel still caches the old `userdata` size, finish with `Reboot → Recovery` then `Wipe → Format Data` in TWRP.* Copy the printed `first_lba` and `last_lba` of `macosroot` into `board.toml [userdata]`.
 3. **Switch OS safely (run in TWRP or rooted One UI 7.0):**
@@ -60,8 +60,8 @@ On this PC, `/run/media/tiebreaker/a/` has **431 GiB free** — use it for backu
    Verifies `ANDROID!` magic, 96 MiB size bound, and full readback SHA-256 before rebooting.
 4. **Roll back to the original 128 GB partition table (fast TWRP restore):**
    ```sh
-   bash scripts/dualboot/restore-partition-table.sh /run/media/tiebreaker/a/smx800-backup             # dry-run first!
-   bash scripts/dualboot/restore-partition-table.sh /run/media/tiebreaker/a/smx800-backup --execute   # restores GPT + boot
+   bash scripts/dualboot/restore-partition-table.sh ./smx800-backup             # dry-run first!
+   bash scripts/dualboot/restore-partition-table.sh ./smx800-backup --execute   # restores GPT + boot
    ```
    Verifies local + remote SHA-256 checksums, confirms live Disk GUID matches `backup-meta.env`, restores `boot-stock.img` with readback verification (skip with `--no-boot`), atomically restores `gpt-userdata-lun-backup.bin`, verifies `macosroot` is removed and full `userdata` bounds returned, and formats `metadata`/`userdata` (or instructs `Reboot → Recovery → Format Data` if the kernel caches the old size).
    - **Nuclear fallback (if TWRP itself is gone):** Boot Download Mode and flash the exact matching One UI 7.0 Odin firmware (`AP` + `BL` + `CSC` — **not** `HOME_CSC`) with **Re-Partition** using the PIT extracted from the CSC archive to return the entire UFS to stock factory layout.
@@ -122,7 +122,7 @@ On this PC, `/run/media/tiebreaker/a/` has **431 GiB free** — use it for backu
    cat /proc/iomem > /tmp/smx800-dump/iomem.txt
    ls -la /dev/block/by-name/ > /tmp/smx800-dump/by-name.txt
    cat /proc/partitions > /tmp/smx800-dump/partitions.txt
-   sgdisk -p /dev/block/sda > /tmp/smx800-dump/sda-gpt.txt
+   sgdisk --print /dev/block/sda > /tmp/smx800-dump/sda-gpt.txt
    cp /sys/firmware/fdt /tmp/smx800-dump/stock-fdt.dtb 2>/dev/null || true
    ```
    Pull `/tmp/smx800-dump` to your PC and verify:
@@ -136,7 +136,7 @@ On this PC, `/run/media/tiebreaker/a/` has **431 GiB free** — use it for backu
 
 Because `xnu-12377` requires **Apple Clang / Xcode 26.6 on macOS**, the kernel, runtime addon, Wi-Fi service, and encrypted Data seed (`data.dbr`) are built on GitHub Actions `macos-26` runners (just like `UniXNU-gts8wifi`):
 
-1. Create a **private** GitHub repository (or fork `Jakjjeong/UniXNU-gts8wifi`) and push this `gts8pwifi-port` branch.
+1. Fork this repository as a **public** GitHub repository (required for free unlimited `macos-26` runners; all uploaded artifacts are encrypted with `ARTIFACT_KEY` so no Apple binaries are exposed) and push `gts8pwifi-port` to `main`.
 2. Add GitHub Actions secrets (**Settings → Secrets and variables → Actions**):
    - `UNIXNU_ACCOUNT_PASSWORD`: your macOS login password
    - `ARTIFACT_KEY`: a long random passphrase to AES-encrypt downloaded artifacts
@@ -150,13 +150,28 @@ Because `xnu-12377` requires **Apple Clang / Xcode 26.6 on macOS**, the kernel, 
    # From ../UniXNU
    ./unixnu payload --kernel /path/to/kernel.macho -D ../UniXNU-gts8pwifi --os macos-27
    ```
-5. Flash the resulting `boot.img` from TWRP (`dd if=boot.img of=/dev/block/by-name/boot bs=4M && sync`).
-   - On panic, `panic-twrp=35` is set so the tablet automatically reboots back to TWRP after 35 s.
-   - To debug touchscreen bring-up on hardware, set `gts8-touch-diag=1` in `board.toml` to dump FTS1BA90A ID/FW/panel info on screen.
+5. Flash `macosroot.img` using `scripts/dualboot/flash-macosroot.py` (chunked `adb push` with SHA-256 verification — avoid `adb exec-in` under TWRP toybox), write the Wi-Fi table (`GTS8FW01`), and flash `boot-macos.img` via `scripts/dualboot/switch-os.sh`.
+   - For the full end-to-end guide, see [INSTALL-SM-X800.md](INSTALL-SM-X800.md).
 
 ---
 
-## 5. Pending / Future Board Deltas (After First Boot)
+## 5. Hardware Bring-Up Results on SM-X800 (`gts8pwifi`)
+
+- **Confirmed working on live SM-X800 hardware (8 GiB RAM, One UI 7.0):**
+  - Stage 0 Silicium UEFI splash on `2800×1752` AMOLED (`qcom,board-id = <0x10008 0x04>`).
+  - Dual-boot GPT split (`sda38` `userdata` 50.00 GiB + `sda39` `macosroot` 55.47 GiB) and `switch-os.sh` switching.
+  - Full macOS 27.3 (`26C5035r`) boot to desktop via `SHNGROOT` v2 + APFS Data volume.
+  - Adreno 730 GPU (`AGXAccelerator` / `NativeAdrenoMetal`), reaching **30–57 FPS bursts** with `gpu-pin=12`.
+  - `S6TUUM1 AMSA24VU01` AMOLED backlight (11-bit LE DCS `0x51` over DSI0 + CoreBrightness slider).
+  - USB-C host (`xhci=1`, external HID devices enumerated).
+- **Fixes pushed for kernel rebuild:**
+  - **Touch (`FTS1BA90A`):** boot #1 failed with `fail=3` because `pm8350c_l8` (`ldoc8`, 1848 mV) and `pm8350c_l7` (`ldoc7`, 3300 mV) were not voted over RPMh. Added RPMh voting + 3× ID retry + diagnostic line in `package/Gts8TouchProbe.cpp`.
+  - **Wi-Fi (`WCN6855`):** PCIe link dropped at `DETECT_ACT (01)` (`st=-16`). Updated the 3 SM-X800 `qcom,pcie-phy-ver = 0x68` calibration bytes in `package/Gts8WifiPcie.h` (`0x10d8=0x07`, `0x0e3c=0x16`, `0x0e40=0x04`) and forced `ldob5`/`ldob6` RPMh voting when SPMI returns `apid -1`.
+  - **Thermal/CPU tuning (`board.toml`):** `cpucap=1574`, `bigcap=1766`, `bigoff=55`, `bigws=0` to prevent `WindowServer` getting pinned to a 633 MHz throttled big core.
+
+---
+
+## 6. Pending / Future Board Deltas
 
 - **Wacom S Pen (`WEZ01`, `0x56`):** port from `sm-x800-linux/device-facts/wacom-wez01.md` (note: SE14 GPI-DMA is broken in silicon, use bit-banged I2C on GPIO 52/53).
 - **Book Cover Keyboard (`stm32-pogo`):** port from `sm-x800-linux/.../stm32-pogo.c` (supply GPIO 70, IRQ GPIO 59).

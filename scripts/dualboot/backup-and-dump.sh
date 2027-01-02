@@ -6,13 +6,7 @@
 set -euo pipefail
 
 ADB="${ADB:-adb}"
-if [ "${1:-}" != "" ]; then
-    OUT="$1"
-elif [ -d /run/media/tiebreaker/a ] && [ -w /run/media/tiebreaker/a ]; then
-    OUT="/run/media/tiebreaker/a/smx800-backup"
-else
-    OUT="./smx800-backup"
-fi
+OUT="${1:-./smx800-backup}"
 
 command -v "$ADB" >/dev/null 2>&1 || { echo "ERROR: adb not found in PATH" >&2; exit 1; }
 command -v sha256sum >/dev/null 2>&1 || { echo "ERROR: sha256sum not found in PATH" >&2; exit 1; }
