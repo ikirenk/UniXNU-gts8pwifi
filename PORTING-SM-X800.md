@@ -162,12 +162,12 @@ Because `xnu-12377` requires **Apple Clang / Xcode 26.6 on macOS**, the kernel, 
   - Dual-boot GPT split (`sda38` `userdata` 50.00 GiB + `sda39` `macosroot` 55.47 GiB) and `switch-os.sh` switching.
   - Full macOS 27.3 (`26C5035r`) boot to desktop via `SHNGROOT` v2 + APFS Data volume.
   - Adreno 730 GPU (`AGXAccelerator` / `NativeAdrenoMetal`), reaching **30–57 FPS bursts** with `gpu-pin=12`.
-  - `S6TUUM1 AMSA24VU01` AMOLED backlight (11-bit LE DCS `0x51` over DSI0 + CoreBrightness slider).
-  - USB-C host (`xhci=1`, external HID devices enumerated).
-- **Fixes pushed for kernel rebuild:**
-  - **Touch (`FTS1BA90A`):** boot #1 failed with `fail=3` because `pm8350c_l8` (`ldoc8`, 1848 mV) and `pm8350c_l7` (`ldoc7`, 3300 mV) were not voted over RPMh. Added RPMh voting + 3× ID retry + diagnostic line in `package/Gts8TouchProbe.cpp`.
-  - **Wi-Fi (`WCN6855`):** PCIe link dropped at `DETECT_ACT (01)` (`st=-16`). Updated the 3 SM-X800 `qcom,pcie-phy-ver = 0x68` calibration bytes in `package/Gts8WifiPcie.h` (`0x10d8=0x07`, `0x0e3c=0x16`, `0x0e40=0x04`) and forced `ldob5`/`ldob6` RPMh voting when SPMI returns `apid -1`.
-  - **Thermal/CPU tuning (`board.toml`):** `cpucap=1574`, `bigcap=1766`, `bigoff=55`, `bigws=0` to prevent `WindowServer` getting pinned to a 633 MHz throttled big core.
+  - **`S6TUUM1 AMSA24VU01` AMOLED backlight** (11-bit LE DCS `0x51` over DSI0 + CoreBrightness slider).
+  - **Touch (`FTS1BA90A`, `i2c@a80000`, `0x49`)** — confirmed working after adding `ldoc8` (1848 mV) and `ldoc7` (3300 mV) RPMh power rail voting + 3× ID retry in `package/Gts8TouchProbe.cpp`.
+  - **USB-C host** (`xhci=1`, external HID devices enumerated).
+- **Current usability & remaining bring-up:**
+  - **Performance (PoC status):** Desktop remains **unusably slow** under 4.5 GiB contiguous RAM pressure on the 8 GiB SM-X800 (heavy compression / Jetsam thrashing). Thermal/CPU tuning in `board.toml` uses `cpucap=1574`, `bigcap=1766`, `bigoff=55`, `bigws=0`.
+  - **Wi-Fi (`WCN6855`):** PCIe link previously dropped at `DETECT_ACT (01)` (`st=-16`); the 3 SM-X800 `qcom,pcie-phy-ver = 0x68` calibration bytes (`0x10d8=0x07`, `0x0e3c=0x16`, `0x0e40=0x04`) and forced `ldob5`/`ldob6` RPMh voting are committed in `package/Gts8WifiPcie.h` / `Gts8WifiProbe.cpp`, pending further bring-up verification.
 
 ---
 

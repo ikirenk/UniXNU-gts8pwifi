@@ -21,14 +21,13 @@ See [INSTALL-SM-X800.md](INSTALL-SM-X800.md) for the step-by-step build & instal
   - **macOS 27.3 (`26C5035r`) booted to desktop** via `SHNGROOT` v2 + APFS Data volume.
   - **Adreno 730 GPU (`AGXAccelerator` / `NativeAdrenoMetal`)** — **30–57 FPS bursts** observed with `gpu-pin=12` before RAM saturation.
   - **`S6TUUM1 AMSA24VU01` AMOLED backlight** (11-bit LE DCS `0x51` over DSI0 + CoreBrightness slider working).
+  - **`FTS1BA90A` touchscreen (`i2c@a80000`, `0x49`)** — working after adding RPMh power rail voting (`ldoc8` 1848 mV + `ldoc7` 3300 mV) + 3× ID retry in `package/Gts8TouchProbe.cpp`.
   - **USB-C host** (`xhci=1`, external HID devices enumerated).
-- **Fixes committed, awaiting `macOS kernel` rebuild:**
-  - **Touch (`FTS1BA90A`, `0x49`):** added missing RPMh power rail voting (`ldoc8` 1848 mV + `ldoc7` 3300 mV) + 3× ID retry in `package/Gts8TouchProbe.cpp`.
-  - **Wi-Fi (`WCN6855`):** updated 3 SM-X800 `qcom,pcie-phy-ver = 0x68` calibration bytes in `package/Gts8WifiPcie.h` and ensured `ldob5`/`ldob6` RPMh voting when SPMI returns `apid -1`.
-  - **Thermal/CPU tuning (`board.toml`):** `cpucap=1574`, `bigcap=1766`, `bigoff=55`, `bigws=0`.
-- **Realistic ceiling on 8 GiB SM-X800:**
-  - **RAM:** XNU ARM64 requires one contiguous DRAM block, capping macOS at **~4.5 GiB** (of 8 GiB total). Disable animated wallpapers, Transparency, Motion, Widgets, and Spotlight after login to avoid jetsam kill/respawn storms.
-  - **Graphics:** Metal-on-Adreno translation peaks around ~25–38 FPS sustained under passive cooling; best for lightweight single-app use.
+- **Still in bring-up:**
+  - **Wi-Fi (`WCN6855`):** updated 3 SM-X800 `qcom,pcie-phy-ver = 0x68` calibration bytes in `package/Gts8WifiPcie.h` and forced `ldob5`/`ldob6` RPMh voting when SPMI returns `apid -1`; PCIe link bring-up still needs further testing.
+- **Realistic ceiling / current usability:**
+  - **Published as a working proof-of-concept / foundation to build on.** On the 8 GiB SM-X800, macOS 27.3 remains **unusably slow in daily use** because XNU ARM64 requires one contiguous DRAM block (~**4.5 GiB** usable of 8 GiB), triggering heavy memory compression and Jetsam thrashing. (12 GiB SM-X800 variants or further RAM/daemon trimming may perform better.)
+  - **Graphics:** Metal-on-Adreno translation peaks around ~25–38 FPS sustained under passive cooling.
 
 ## Upstream Feature Matrix (SM-X700 Reference)
 
